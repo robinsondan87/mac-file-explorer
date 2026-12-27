@@ -96,6 +96,7 @@ final class ExplorerApp: NSObject, NSApplicationDelegate {
             command("Find", "f") { $0.find() }
         ])
         _ = submenu("View", [
+            ExplorerTheme.menuItem(), .separator(),
             command("Large Icons", "1") { $0.displayGrid(true) },
             command("Details", "2") { $0.displayGrid(false) },
             command("Toggle Dual Panes", "s", [.command, .shift]) { $0.toggleSplit() },

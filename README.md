@@ -11,7 +11,20 @@ Built with Swift, AppKit, Spotlight and the system copy of libarchive. No extra 
 
 *The app in Details view with sample files. [Light mode](Documentation/details.png) · [Dark mode](Documentation/dark.png)*
 
-## New in 1.1
+## Two themes in 1.2
+
+Use the palette button at the top right or choose **View → Theme**. **Windows** is the default with yellow folders and the familiar command bar. **Apple Liquid Glass** uses native glass controls, a translucent sidebar and blue Mac folders. The same shortcuts and file operations work in both themes. Switch without losing your tabs, selections, searches or undo history. Your choice applies to all windows and is saved for next time.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="Documentation/glass-dark.png">
+  <img src="Documentation/glass.png" alt="Apple Liquid Glass theme with a floating navigation bar, grouped controls and a rounded sidebar">
+</picture>
+
+*[Light mode](Documentation/glass.png) · [Dark mode](Documentation/glass-dark.png) · [Liquid Glass with two panes](Documentation/glass-split.png)*
+
+Native Liquid Glass requires macOS 26 or later and a build made with the macOS 26 SDK or newer. On macOS 14 and 15 the theme uses classic AppKit materials. Reduce Transparency or Increase Contrast switches to solid surfaces.
+
+## File management features
 
 - **Indexed search** finds names and document contents with Spotlight. Use `name:`, `ext:` or `content:` to narrow the results.
 - **Archive browsing** lets you open ZIP, 7z and TAR files like folders, preview a file and extract just what you need.
@@ -101,12 +114,12 @@ File operations apply to real files. Pasting a duplicate keeps both and adds a n
 
 Undo groups multiple selected items into one step. The app checks file identity and refuses to overwrite occupied paths. Before undoing a copy, creation or extraction, it checks the output for changes, including new files inside folders. Undo sends those outputs to Trash, so redo depends on them remaining there. A new operation clears redo history. Closing a window clears its history.
 
-The app stores display preferences, pinned folder paths and up to 15 recent paths locally in macOS preferences. Choose **Clear** beside Recent to clear that list. It does not send files or usage data to a server. macOS may ask for access to protected locations. Cloud storage and network shares depend on the providers and volumes available on the Mac. Previewing a cloud file can cause its provider to download it.
+The app stores your theme, display preferences, pinned folder paths and up to 15 recent paths locally in macOS preferences. Choose **Clear** beside Recent to clear that list. It does not send files or usage data to a server. macOS may ask for access to protected locations. Cloud storage and network shares depend on the providers and volumes available on the Mac. Previewing a cloud file can cause its provider to download it.
 
 Cloud sync controls, a network connection manager, Windows shell extensions and a system-wide Win+E shortcut are outside the app.
 
 ## Development
 
-`swift test` runs filesystem, navigation, clipboard, search, archive, split-view and undo/redo tests. Tests use temporary files, including a round trip through macOS Trash, and a private pasteboard for clipboard operations. Run `swift Scripts/Icon.swift` to regenerate the bundled icon.
+`swift test` runs filesystem, navigation, clipboard, search, archive, split-view, theme and undo/redo tests. Tests use temporary files, including a round trip through macOS Trash, and a private pasteboard for clipboard operations. Run `swift Scripts/Icon.swift` to regenerate the bundled icon.
 
 This is an independent project. It is unaffiliated with Microsoft and Apple.

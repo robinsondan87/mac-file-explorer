@@ -89,6 +89,7 @@ extension ExplorerController {
                 self.displayGrid(false)
             },
             ActionItem("Hidden items", key: ".", modifiers: [.command, .shift], checked: hidden) { self.toggleHidden() },
+            ExplorerTheme.menuItem(),
             ActionItem("Navigation pane", checked: ui.showSidebar) {
                 self.ui.showSidebar.toggle()
                 UserDefaults.standard.set(!self.ui.showSidebar, forKey: "hideSidebar")

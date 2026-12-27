@@ -39,6 +39,11 @@ final class Inspector: Panel {
         name.frame = NSRect(x: 16, y: h+62, width: w-32, height: 22)
         properties.frame = NSRect(x: 16, y: h+92, width: w-32, height: 116)
     }
+    func applyTheme() {
+        fill = ExplorerTheme.isGlass ? .controlBackgroundColor : Palette.sidebar
+        if let previewing, previewing.isFolder { image.image = Icons.image(previewing.url, size: 96) }
+    }
+
     func show(_ items: [FileItem]) {
         if !isHidden && items.count == 1 && previewing == items.first { return }
         generation = UUID()
@@ -108,6 +113,7 @@ final class Divider: Panel {
     private var initial: CGFloat = 0
     override func resetCursorRects() { addCursorRect(bounds, cursor: .resizeLeftRight) }
     override func draw(_ dirtyRect: NSRect) {
+        guard !ExplorerTheme.isGlass else { return }
         Palette.line.setFill()
         NSRect(x: bounds.midX.rounded(.down), y: 0, width: 1, height: bounds.height).fill()
     }
@@ -143,6 +149,9 @@ final class StatusBar: Panel {
 }
 
 final class ExplorerLayout: Panel {
+    private(set) var theme = ExplorerTheme.current
+    private let backdrop = NSVisualEffectView()
+    private let sideGlass = GlassBackdrop()
     let strip = TabStrip(Palette.tabStrip)
     let nav = NavigationBar()
     let tools = CommandBar()
@@ -175,6 +184,10 @@ final class ExplorerLayout: Panel {
         super.init(frame: frame)
         fill = Palette.surface
         inspector.isHidden = true
+        backdrop.blendingMode = .behindWindow
+        backdrop.material = .underWindowBackground
+        backdrop.isHidden = true
+        addSubview(backdrop)
         [strip, nav, tools, sidebar, leftPane, rightPane, inspector, divider, previewDivider, middle, status].forEach(addSubview)
         for (pane, direction) in [(leftPane, "right"), (rightPane, "left")] {
             pane.header.copyAcross.image = Icons.symbol("square.on.square", color: Palette.accent, size: 13)
@@ -189,6 +202,7 @@ final class ExplorerLayout: Panel {
         }
         lines.forEach(addSubview)
         subviews.forEach { $0.clipsToBounds = true }
+        [strip, nav, tools].forEach { $0.clipsToBounds = false }
         divider.resize = { [weak self] dx in
             guard let self else { return }
             sidebarWidth = max(164, min(min(440, bounds.width*0.38), sidebarWidth+dx))
@@ -201,9 +215,44 @@ final class ExplorerLayout: Panel {
         }
     }
     required init?(coder: NSCoder) { fatalError() }
+    func applyTheme() {
+        theme = ExplorerTheme.current
+        let glass = theme == .liquidGlass
+        let solid = ExplorerTheme.usesSolidMaterials
+        backdrop.isHidden = !glass || solid
+        window?.isOpaque = backdrop.isHidden
+        window?.backgroundColor = backdrop.isHidden ? .windowBackgroundColor : .clear
+        fill = glass ? (solid ? .windowBackgroundColor : nil) : Palette.surface
+        strip.fill = glass ? nil : Palette.tabStrip
+        nav.fill = glass ? nil : Palette.chrome
+        tools.fill = glass ? nil : Palette.surface
+        status.fill = glass ? nil : Palette.sidebar
+        inspector.applyTheme()
+        for pane in panes {
+            pane.wantsLayer = true
+            pane.layer?.cornerRadius = glass ? 16 : 0
+            pane.layer?.cornerCurve = .continuous
+            pane.layer?.masksToBounds = true
+            pane.browser.applyTheme()
+        }
+        inspector.wantsLayer = true
+        inspector.layer?.cornerRadius = glass ? 16 : 0
+        inspector.layer?.masksToBounds = true
+        lines.forEach { $0.isHidden = glass }
+        [divider, middle, previewDivider].forEach { $0.needsDisplay = true }
+        sidebar.applyTheme()
+        strip.rebuild()
+        nav.applyTheme()
+        [strip, nav, tools, self].forEach { $0.needsLayout = true }
+        layoutSubtreeIfNeeded()
+        needsDisplay = true
+    }
+
     override func layout() {
         super.layout()
         let w = bounds.width, h = bounds.height
+        let glass = theme == .liquidGlass
+        backdrop.frame = bounds
         strip.frame = NSRect(x: 0, y: 0, width: w, height: 41)
         nav.frame = NSRect(x: 0, y: 41, width: w, height: 50)
         tools.frame = NSRect(x: 0, y: 92, width: w, height: 44)
@@ -212,23 +261,28 @@ final class ExplorerLayout: Panel {
         }
         let left = showSidebar ? min(sidebarWidth, floor(w*(split ? 0.23 : 0.34))) : 0
         let right = inspecting ? min(inspectorWidth, floor(w*(split ? 0.27 : 0.35))) : 0
-        let body = NSRect(x: left, y: 137, width: max(1,w-left-right), height: max(1,h-168))
+        let inset: CGFloat = glass ? 10 : 0
+        let gap: CGFloat = glass ? 8 : 0
+        let top: CGFloat = glass ? 144 : 137
+        let body = NSRect(x: left + inset, y: top, width: max(1,w-left-right-inset*2), height: max(1,h-top-31))
         sidebar.isHidden = !showSidebar
         divider.isHidden = !showSidebar
-        sidebar.frame = NSRect(x: 0, y: 137, width: max(164,left), height: body.height)
-        divider.frame = NSRect(x: left-3, y: 137, width: 7, height: body.height)
+        sidebar.frame = NSRect(x: inset, y: top, width: max(164,left) - gap, height: body.height)
+        sideGlass.position(in: self, regions: showSidebar ? [sidebar.frame] : [], radius: 18, below: sidebar)
+        divider.frame = NSRect(x: body.minX-gap/2-3, y: top, width: 7, height: body.height)
         previewDivider.isHidden = !inspecting
-        previewDivider.frame = NSRect(x: w-right-3, y: 137, width: 7, height: body.height)
+        previewDivider.frame = NSRect(x: body.maxX+gap/2-3, y: top, width: 7, height: body.height)
         inspector.isHidden = !inspecting
-        inspector.frame = NSRect(x: w-right, y: 137, width: max(205,right), height: body.height)
+        inspector.frame = NSRect(x: body.maxX+gap, y: top, width: max(205,right)-gap, height: body.height)
         middle.isHidden = !split
         leftPane.isHidden = !split && rightActive
         rightPane.isHidden = !split && !rightActive
         if split {
             let minimum = min(235, floor(body.width/2))
             let x = body.minX + min(body.width-minimum, max(minimum, floor(body.width*fraction)))
-            leftPane.frame = NSRect(x: left, y: body.minY, width: x-left, height: body.height)
-            rightPane.frame = NSRect(x: x+1, y: body.minY, width: body.maxX-x-1, height: body.height)
+            let edge = x + (glass ? gap/2 : 1)
+            leftPane.frame = NSRect(x: body.minX, y: body.minY, width: x-body.minX-gap/2, height: body.height)
+            rightPane.frame = NSRect(x: edge, y: body.minY, width: body.maxX-edge, height: body.height)
             middle.frame = NSRect(x: x-3, y: body.minY, width: 7, height: body.height)
         } else {
             active.frame = body

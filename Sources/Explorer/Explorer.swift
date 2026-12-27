@@ -83,10 +83,19 @@ final class ExplorerController: NSWindowController, NSWindowDelegate, NSSearchFi
         NotificationCenter.default.addObserver(self, selector: #selector(syncRecent), name: Self.recentChanged, object: nil)
         setUpNavigation()
         setUpCommands()
+        NotificationCenter.default.addObserver(self, selector: #selector(changeTheme), name: ExplorerTheme.didChange, object: nil)
+        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(changeTheme),
+            name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil)
+        ui.applyTheme()
         if hidden { sidebar.refresh(hidden: true) }
         render()
     }
     required init?(coder: NSCoder) { fatalError() }
+
+    @objc private func changeTheme() {
+        ui.applyTheme()
+        updateOverview()
+    }
 
     private func setUpNavigation() {
         nav.back.handler = { [weak self] in self?.back() }
@@ -127,6 +136,7 @@ final class ExplorerController: NSWindowController, NSWindowDelegate, NSSearchFi
     func windowWillClose(_ notification: Notification) {
         ui.panes.forEach { $0.stop() }
         NotificationCenter.default.removeObserver(self)
+        NSWorkspace.shared.notificationCenter.removeObserver(self)
         ui.inspector.show([])
         didClose?()
     }
@@ -224,7 +234,7 @@ final class ExplorerController: NSWindowController, NSWindowDelegate, NSSearchFi
         } else { nav.search.stringValue = ""; focus() }
     }
     func controlTextDidBeginEditing(_ obj: Notification) { nav.searchPanel.border = Palette.accent }
-    func controlTextDidEndEditing(_ obj: Notification) { nav.searchPanel.border = Palette.border }
+    func controlTextDidEndEditing(_ obj: Notification) { nav.searchPanel.border = ExplorerTheme.isGlass ? nil : Palette.border }
     func control(_ control: NSControl, textView: NSTextView, doCommandBy command: Selector) -> Bool {
         if command == #selector(NSResponder.cancelOperation(_:)) { clearSearch(); return true }
         return false

@@ -44,7 +44,7 @@ enum Icons {
         "Applications": ("square.grid.2x2.fill", 0x267bdc), "Public": ("person.2.fill", 0x4a9dca),
         "Projects": ("chevron.left.forwardslash.chevron.right", 0x4657a8)
     ]
-    static func image(_ url: URL, size: CGFloat) -> NSImage {
+    @MainActor static func image(_ url: URL, size: CGFloat) -> NSImage {
         if let archive = url.archive {
             if archive.path.isEmpty { return symbol("doc.zipper", color: Palette.accent, size: size * 0.85) }
             if archive.folder { return folder(size) }
@@ -82,8 +82,13 @@ enum Icons {
     }
 
     // Draw at the destination scale so small table icons stay crisp on Retina displays.
-    static func folder(_ size: CGFloat, badge: (String, Int)? = nil) -> NSImage {
-        NSImage(size: NSSize(width: size, height: size), flipped: false) { frame in
+    @MainActor static func folder(_ size: CGFloat, badge: (String, Int)? = nil) -> NSImage {
+        if ExplorerTheme.isGlass {
+            let image = NSWorkspace.shared.icon(for: .folder)
+            image.size = NSSize(width: size, height: size)
+            return image
+        }
+        return NSImage(size: NSSize(width: size, height: size), flipped: false) { frame in
             let transform = NSAffineTransform()
             transform.scale(by: frame.width / 64)
             transform.concat()
@@ -174,7 +179,8 @@ class ToolButton: NSButton {
     override func draw(_ dirtyRect: NSRect) {
         if isEnabled && (active || hovering || isHighlighted) {
             (active || isHighlighted ? Palette.selection : Palette.hover).setFill()
-            NSBezierPath(roundedRect: bounds, xRadius: 5, yRadius: 5).fill()
+            let radius: CGFloat = ExplorerTheme.isGlass ? bounds.height/2 : 5
+            NSBezierPath(roundedRect: bounds, xRadius: radius, yRadius: radius).fill()
         }
         var x: CGFloat = 9
         let color = isEnabled ? tint : NSColor.disabledControlTextColor

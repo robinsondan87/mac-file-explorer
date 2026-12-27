@@ -100,8 +100,19 @@ final class Sidebar: NSView, NSOutlineViewDataSource, NSOutlineViewDelegate {
     required init?(coder: NSCoder) { fatalError() }
 
     override func draw(_ dirtyRect: NSRect) {
+        guard !ExplorerTheme.isGlass else { return }
         Palette.sidebar.setFill()
         bounds.fill()
+    }
+
+    func applyTheme() {
+        needsDisplay = true
+        // Refresh just the cells without collapsing the tree or changing its selection.
+        for row in 0..<tree.numberOfRows {
+            if let cell = tree.view(atColumn: 0, row: row, makeIfNecessary: false) as? PlaceCell,
+               let item = tree.item(atRow: row) as? Place { cell.show(item) }
+            tree.rowView(atRow: row, makeIfNecessary: false)?.needsDisplay = true
+        }
     }
 
     func isPinned(_ url: URL) -> Bool {
@@ -419,6 +430,11 @@ private final class PlaceRow: NSTableRowView {
     }
 
     override func drawSelection(in dirtyRect: NSRect) {
+        if ExplorerTheme.isGlass {
+            NSColor.controlAccentColor.withAlphaComponent(0.22).setFill()
+            NSBezierPath(roundedRect: bounds, xRadius: 10, yRadius: 10).fill()
+            return
+        }
         Palette.selection.setFill()
         NSBezierPath(roundedRect: bounds, xRadius: 5, yRadius: 5).fill()
         Palette.accent.setFill()

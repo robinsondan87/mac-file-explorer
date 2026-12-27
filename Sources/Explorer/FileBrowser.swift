@@ -172,6 +172,11 @@ final class FileBrowser: NSView {
         if notify { onSelection?() }
     }
 
+    func applyTheme() {
+        reload(selecting: indexes, preserveScroll: true, notify: false)
+        table.headerView?.needsDisplay = true
+    }
+
     func focus() { window?.makeFirstResponder(grid ? tiles : table) }
     func selectAllFiles() { select(IndexSet(items.indices)) }
     func clearSelection() { select([]) }
@@ -351,8 +356,13 @@ private final class DetailsRow: NSTableRowView {
         if hovering && !isSelected { Palette.hover.setFill(); bounds.fill() }
     }
     override func drawSelection(in dirtyRect: NSRect) {
-        Palette.selection.setFill()
-        bounds.fill()
+        if ExplorerTheme.isGlass {
+            NSColor.controlAccentColor.withAlphaComponent(0.19).setFill()
+            NSBezierPath(roundedRect: bounds.insetBy(dx: 5, dy: 1), xRadius: 8, yRadius: 8).fill()
+        } else {
+            Palette.selection.setFill()
+            bounds.fill()
+        }
     }
 }
 

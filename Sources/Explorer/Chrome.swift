@@ -6,7 +6,12 @@ private final class TabButton: ToolButton {
         if event.buttonNumber == 2 { onClose?() }
     }
     override func draw(_ dirtyRect: NSRect) {
-        if active || hovering {
+        if ExplorerTheme.isGlass {
+            if hovering && !active {
+                NSColor.labelColor.withAlphaComponent(0.07).setFill()
+                NSBezierPath(roundedRect: bounds, xRadius: 16, yRadius: 16).fill()
+            }
+        } else if active || hovering {
             (active ? Palette.chrome : Palette.hover).setFill()
             NSBezierPath(roundedRect: NSRect(x: 0, y: 0, width: bounds.width, height: bounds.height+7),
                          xRadius: 8, yRadius: 8).fill()
@@ -29,6 +34,7 @@ final class TabStrip: Panel {
     var tabs: [ExplorerTab] = []
     var index = 0
     private var oldWidth: CGFloat = 0
+    private let selectedGlass = GlassBackdrop()
     override var mouseDownCanMoveWindow: Bool { true }
     override func mouseDown(with event: NSEvent) {
         if event.clickCount == 2 { window?.zoom(nil) } else { window?.performDrag(with: event) }
@@ -41,7 +47,7 @@ final class TabStrip: Panel {
         oldWidth = bounds.width
         subviews.forEach { $0.removeFromSuperview() }
         guard bounds.width > 0, !tabs.isEmpty else { return }
-        let available = bounds.width - 168
+        let available = bounds.width - 204
         let count = min(tabs.count, max(1, Int(available/130)))
         let start = max(0, index - count + 1)
         let width = min(232, floor(available/CGFloat(count)))
@@ -52,7 +58,10 @@ final class TabStrip: Panel {
             button.image = visit.searching ? Icons.symbol("magnifyingglass", color: Palette.accent, size: 15)
                 : Icons.image(visit.folder, size: 18)
             button.active = index == i
-            button.frame = NSRect(x: x, y: 6, width: width - 1, height: 35)
+            button.frame = NSRect(x: x, y: 6, width: width - 1, height: ExplorerTheme.isGlass ? 33 : 35)
+            if button.active {
+                selectedGlass.position(in: self, regions: [button.frame], radius: 16.5)
+            }
             button.onClose = { [weak self] in self?.close?(i) }
             button.menu = NSMenu([
                 ActionItem("Duplicate tab", icon: "plus.square.on.square") { [weak self] in self?.duplicate?(i) },
@@ -69,6 +78,14 @@ final class TabStrip: Panel {
         plus.image = Icons.symbol("plus", color: .labelColor, size: 14)
         plus.frame = NSRect(x: x+4, y: 9, width: 30, height: 28)
         addSubview(plus)
+        let theme = ToolButton("", tip: "Theme")
+        theme.image = Icons.symbol("paintpalette", color: .labelColor, size: 15)
+        theme.frame = NSRect(x: bounds.width - 46, y: 7, width: 32, height: 30)
+        theme.handler = { [weak theme] in
+            guard let theme else { return }
+            ExplorerTheme.menu().below(theme)
+        }
+        addSubview(theme)
         if count < tabs.count {
             let more = ToolButton("", icon: "chevron.down", tip: "All tabs", size: 12)
             more.frame = NSRect(x: x+36, y: 9, width: 30, height: 28)
@@ -270,6 +287,13 @@ final class AddressBar: Panel, NSTextFieldDelegate {
         completion = (paths, index)
     }
 
+    func applyTheme() {
+        fill = ExplorerTheme.isGlass ? nil : Palette.surface
+        radius = ExplorerTheme.isGlass ? 17 : 6
+        border = editor.isHidden ? (ExplorerTheme.isGlass ? nil : Palette.border) : Palette.accent
+        rebuild()
+    }
+
     override func mouseDown(with event: NSEvent) { edit() }
     func edit() {
         lookup?.cancel()
@@ -285,7 +309,7 @@ final class AddressBar: Panel, NSTextFieldDelegate {
         completion = nil
         editor.isHidden = true
         trail.isHidden = false
-        border = Palette.border
+        border = ExplorerTheme.isGlass ? nil : Palette.border
     }
     func controlTextDidChange(_ obj: Notification) {
         lookup?.cancel()
@@ -317,6 +341,7 @@ final class NavigationBar: Panel {
     let up = ToolButton("", tip: "Up one level  ⌥↑")
     let refresh = ToolButton("", tip: "Refresh  F5")
     let searchPanel = Panel(Palette.surface)
+    private let glass = GlassBackdrop()
     override init(frame: NSRect) {
         super.init(frame: frame)
         fill = Palette.chrome
@@ -341,16 +366,28 @@ final class NavigationBar: Panel {
         search.toolTip = "Search names and indexed contents. Try name:report, ext:pdf or content:invoice.  ⌘F"
     }
     required init?(coder: NSCoder) { fatalError() }
+    func applyTheme() {
+        address.applyTheme()
+        searchPanel.fill = ExplorerTheme.isGlass ? nil : Palette.surface
+        searchPanel.radius = ExplorerTheme.isGlass ? 17 : 6
+        searchPanel.border = search.currentEditor() != nil ? Palette.accent : (ExplorerTheme.isGlass ? nil : Palette.border)
+    }
+
     override func layout() {
         super.layout()
         let width = min(315, floor(bounds.width * 0.245))
         address.frame = NSRect(x: 172, y: 8, width: bounds.width-196-width, height: 34)
         searchPanel.frame = NSRect(x: bounds.width-width-13, y: 8, width: width, height: 34)
-        search.frame = NSRect(x: 6, y: 6, width: width-12, height: 22)
+        let pad: CGFloat = ExplorerTheme.isGlass ? 10 : 6
+        search.frame = NSRect(x: pad, y: 6, width: width-2*pad, height: 22)
+        glass.position(in: self, regions: [NSRect(x: 9, y: 8, width: 154, height: 34),
+                                           address.frame, searchPanel.frame], radius: 17)
     }
 }
 
 final class CommandBar: Panel {
+    private let glass = GlassBackdrop()
+    private var separators = [NSView]()
     let new = ToolButton("New", icon: "plus.circle", menu: true)
     let cut = ToolButton("", icon: "scissors", tip: "Cut  ⌘X")
     let copy = ToolButton("", icon: "square.on.square", tip: "Copy  ⌘C")
@@ -380,6 +417,7 @@ final class CommandBar: Panel {
         }
         func sep() {
             let bar = Panel(Palette.line)
+            separators.append(bar)
             bar.frame = NSRect(x: x+7, y: 11, width: 1, height: 22)
             addSubview(bar)
             x += 20
@@ -420,5 +458,12 @@ final class CommandBar: Panel {
         extract.title = split.frame.minX - x < 102 ? "" : "Extract"
         extract.chevron = !extract.title.isEmpty
         extract.frame = NSRect(x: x, y: 6, width: extract.title.isEmpty ? 36 : 100, height: 32)
+        separators.forEach { $0.isHidden = ExplorerTheme.isGlass }
+        func capsule(_ first: NSView, _ last: NSView) -> NSRect {
+            first.frame.union(last.frame).insetBy(dx: -3, dy: -1)
+        }
+        let finalCommand = showsExtraction ? extract : showHistory ? redo : more
+        glass.position(in: self, regions: [capsule(new, new), capsule(cut, trash),
+            capsule(sort, view), capsule(more, finalCommand), capsule(split, preview)], radius: 17)
     }
 }
