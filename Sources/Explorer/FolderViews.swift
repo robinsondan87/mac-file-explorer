@@ -192,7 +192,8 @@ final class FileGroupHeader: Panel, NSCollectionViewElement {
 
     override func layout() {
         super.layout()
-        let width = max(0, min(bounds.width - 30, ceil(caption.intrinsicContentSize.width) + 2))
+        // Leave room for the label's text insets so AppKit keeps the count visible.
+        let width = max(0, min(bounds.width - 30, ceil(caption.intrinsicContentSize.width) + 12))
         caption.frame = NSRect(x: 14, y: floor(bounds.midY - 9), width: width, height: 18)
         let end = caption.frame.maxX + 10
         line.frame = NSRect(x: end, y: floor(bounds.midY), width: max(0, bounds.width - end - 14), height: 1)

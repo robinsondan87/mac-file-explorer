@@ -78,7 +78,7 @@ final class ExplorerApp: NSObject, NSApplicationDelegate {
         func command(_ title: String, _ key: String = "", _ flags: NSEvent.ModifierFlags = .command,
                      _ action: @escaping (ExplorerController) -> Void) -> NSMenuItem {
             ActionItem(title, key: key, modifiers: flags) { [weak self] in
-                guard let current = self?.current else { return }
+                guard !(NSApp.keyWindow is GuideWindow), let current = self?.current else { return }
                 action(current)
             }
         }
@@ -165,6 +165,9 @@ final class ExplorerApp: NSObject, NSApplicationDelegate {
             command("Zoom") { $0.window?.zoom(nil) },
             command("Next Tab", "\t", .control) { $0.chooseTab(($0.index+1)%$0.tabs.count) },
             command("Previous Tab", "\t", [.control,.shift]) { $0.chooseTab(($0.index+$0.tabs.count-1)%$0.tabs.count) }
+        ])
+        NSApp.helpMenu = submenu("Help", [
+            ActionItem("File Explorer Guide", key: "/") { GuideController.shared.open() }
         ])
         NSApp.mainMenu = menu
         Shortcuts.updateMenu(menu)

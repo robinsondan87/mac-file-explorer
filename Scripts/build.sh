@@ -19,6 +19,9 @@ if [[ "$configuration" == release ]]; then
 fi
 cp Resources/Info.plist "$target/Contents/"
 cp Resources/Explorer.icns "$target/Contents/Resources/"
+guide="$target/Contents/Resources/Guide"
+mkdir -p "$guide"
+cp Documentation/Guide.md Documentation/*.png "$guide/"
 codesign --force --sign - "$target"
 codesign --verify --strict "$target"
 if [[ "${1:-}" == "--install" ]]; then
