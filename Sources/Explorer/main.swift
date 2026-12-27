@@ -1,0 +1,128 @@
+import AppKit
+
+@MainActor
+final class ExplorerApp: NSObject, NSApplicationDelegate {
+    private var windows: [ExplorerController] = []
+    private var current: ExplorerController? { NSApp.mainWindow?.windowController as? ExplorerController ?? windows.last }
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        configureMenu()
+        if windows.isEmpty { newWindow() }
+        NSApp.activate(ignoringOtherApps: true)
+    }
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if windows.isEmpty { newWindow() }
+        return true
+    }
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        if let window = windows.first(where: { $0.busy }) {
+            window.alert("File operation in progress", "Wait for the operation to finish before quitting File Explorer.")
+            return .terminateCancel
+        }
+        return .terminateNow
+    }
+    func application(_ application: NSApplication, open urls: [URL]) {
+        for url in urls where url.isFileURL {
+            if let window = current { window.newTab(url); window.showWindow(nil) }
+            else { newWindow(url) }
+        }
+    }
+    func newWindow(_ url: URL = Locations.home) {
+        let controller = ExplorerController(folder: url)
+        controller.didClose = { [weak self, weak controller] in self?.windows.removeAll { $0 === controller } }
+        if let previous = current?.window {
+            controller.window?.cascadeTopLeft(from: NSPoint(x: previous.frame.minX+24, y: previous.frame.maxY-24))
+        }
+        windows.append(controller)
+        controller.showWindow(nil)
+        controller.focus()
+    }
+
+    private func configureMenu() {
+        let menu = NSMenu()
+        func submenu(_ title: String, _ items: [NSMenuItem]) -> NSMenu {
+            let holder = NSMenuItem()
+            menu.addItem(holder)
+            let sub = NSMenu(items)
+            sub.title = title
+            holder.submenu = sub
+            return sub
+        }
+        func command(_ title: String, _ key: String = "", _ flags: NSEvent.ModifierFlags = .command,
+                     _ action: @escaping (ExplorerController) -> Void) -> NSMenuItem {
+            ActionItem(title, key: key, modifiers: flags) { [weak self] in
+                guard let current = self?.current else { return }
+                action(current)
+            }
+        }
+        _ = submenu("File Explorer", [
+            ActionItem("About File Explorer") { NSApp.orderFrontStandardAboutPanel(nil) },
+            .separator(),
+            ActionItem("Hide File Explorer", key: "h") { NSApp.hide(nil) },
+            ActionItem("Hide Others", key: "h", modifiers: [.command,.option]) { NSApp.hideOtherApplications(nil) },
+            ActionItem("Show All") { NSApp.unhideAllApplications(nil) },
+            .separator(),
+            ActionItem("Quit File Explorer", key: "q") { NSApp.terminate(nil) }
+        ])
+        _ = submenu("File", [
+            ActionItem("New Window", key: "n") { [weak self] in self?.newWindow() },
+            ActionItem("New Tab", key: "t") { [weak self] in
+                if let current = self?.current { current.newTab() } else { self?.newWindow() }
+            },
+            command("Open Folder…", "o") { $0.openFolder() },
+            command("New Folder…", "n", [.command, .shift]) { $0.editName() },
+            command("New Text Document…") { $0.editName(nil, folder: false) },
+            .separator(),
+            command("Rename…") { $0.rename() },
+            command("Properties", "i") { $0.properties() },
+            command("Move to Trash…", "\u{8}") { $0.trashSelected() },
+            .separator(),
+            command("Close Tab", "w") { $0.closeTab($0.index) },
+            command("Close Window", "w", [.command,.shift]) { $0.window?.performClose(nil) }
+        ])
+        _ = submenu("Edit", [
+            command("Undo", "z") { $0.editCommand("z") },
+            .separator(),
+            command("Cut", "x") { $0.editCommand("x") },
+            command("Copy", "c") { $0.editCommand("c") },
+            command("Paste", "v") { $0.editCommand("v") },
+            command("Copy as Path", "c", [.shift,.command]) { $0.copyPath() },
+            command("Select All", "a") { $0.editCommand("a") },
+            .separator(),
+            command("Find", "f") { $0.find() }
+        ])
+        _ = submenu("View", [
+            command("Large Icons", "1") { $0.displayGrid(true) },
+            command("Details", "2") { $0.displayGrid(false) },
+            command("Toggle Preview Pane", "p", .option) { $0.togglePreview() },
+            command("Show Hidden Items", ".", [.command,.shift]) { $0.toggleHidden() },
+            command("Refresh", "r") { $0.refresh() }
+        ])
+        _ = submenu("Go", [
+            command("Back", "[") { $0.back() },
+            command("Forward", "]") { $0.forward() },
+            command("Up") { $0.up() },
+            command("Address", "l") { $0.nav.address.edit() },
+            .separator(),
+            command("Home") { $0.navigate(Locations.home) },
+            command("This Mac") { $0.navigate(Locations.computer) },
+            command("User Folder", "h", [.command, .shift]) { $0.navigate(Locations.user) },
+            command("Downloads", "l", [.command, .option]) { $0.navigate(Locations.user.appendingPathComponent("Downloads", isDirectory: true)) }
+        ])
+        NSApp.windowsMenu = submenu("Window", [
+            command("Minimize", "m") { $0.window?.miniaturize(nil) },
+            command("Zoom") { $0.window?.zoom(nil) },
+            command("Next Tab", "\t", .control) { $0.chooseTab(($0.index+1)%$0.tabs.count) },
+            command("Previous Tab", "\t", [.control,.shift]) { $0.chooseTab(($0.index+$0.tabs.count-1)%$0.tabs.count) }
+        ])
+        NSApp.mainMenu = menu
+    }
+}
+
+MainActor.assumeIsolated {
+    let app = NSApplication.shared
+    let delegate = ExplorerApp()
+    app.delegate = delegate
+    app.setActivationPolicy(.regular)
+    withExtendedLifetime(delegate) { app.run() }
+}
