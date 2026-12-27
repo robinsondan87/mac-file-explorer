@@ -1,6 +1,16 @@
 import AppKit
 
 extension ExplorerController {
+    func compressionMenuItem(enabled: Bool) -> NSMenuItem {
+        let parent = ActionItem("Compress to", icon: "doc.zipper", enabled: enabled) { }
+        parent.submenu = NSMenu(ArchiveFormat.allCases.map { format in
+            ActionItem(format.rawValue + " file", enabled: enabled) { [weak self] in
+                self?.compressSelection(format)
+            }
+        })
+        return parent
+    }
+
     var selectedArchive: URL? {
         if let archive = visit.folder.archive { return archive.source }
         guard selected.count == 1, let item = selected.first,

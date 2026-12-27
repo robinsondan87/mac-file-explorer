@@ -5,6 +5,9 @@ struct TransferRequest {
     let source: URL
     let folder: URL
     let move: Bool
+    // Reviewed operations must reject stale paths before scanning and again
+    // after waiting for earlier items in the batch.
+    var revalidate: ((TransferControl) throws -> Void)? = nil
 }
 
 struct TransferConflict {
@@ -197,6 +200,7 @@ final class TransferEngine {
                 do {
                     try Files.validateSource(url)
                     try Files.validateFolder(request.folder)
+                    try request.revalidate?(control)
                     let parent = try TransferInfo(request.folder, follow: true)
                     guard parent.directory else { throw CocoaError(.fileWriteInvalidFileName) }
                     let source = try TransferInfo(url)
@@ -218,6 +222,7 @@ final class TransferEngine {
                 try report(force: position == 1)
                 let before = completed
                 do {
+                    try request.revalidate?(control)
                     if let output = try transfer(entry, into: request.folder, parent: parent, move: request.move) {
                         result.outputs.append(output)
                     }
@@ -351,6 +356,8 @@ final class TransferEngine {
             }
             throw error
         }
+        let start = result.changes.count
+        defer { RestorePoint.link(&result.changes, from: start) }
         if let backup { result.changes.append(backup) }
         if rename {
             if let point = RestorePoint(source, output) { result.changes.append(point) }

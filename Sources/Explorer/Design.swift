@@ -52,10 +52,18 @@ enum Icons {
             image.size = NSSize(width: size, height: size)
             return image
         }
+        if url == Locations.trash { return symbol("trash", color: .systemGray, size: size * 0.86) }
+        if url == Locations.network { return symbol("network", color: .systemBlue, size: size * 0.86) }
+        if ["smb", "https", "http"].contains(url.scheme ?? "") {
+            return symbol("externaldrive.connected.to.line.below", color: Palette.accent, size: size * 0.9)
+        }
         if url == Locations.home { return symbol("house.fill", color: .systemBlue, size: size * 0.87) }
         if url == Locations.computer { return symbol("desktopcomputer", color: .systemBlue, size: size * 0.85) }
         if url.path == "/" || url.deletingLastPathComponent().path == "/Volumes" {
             return symbol("externaldrive.fill", color: .systemGray, size: size * 0.9)
+        }
+        if url.onExternalVolume {
+            return url.hasDirectoryPath ? folder(size) : NSWorkspace.shared.icon(for: UTType(filenameExtension: url.pathExtension) ?? .data)
         }
         if url.path == Locations.cloud?.path || url.deletingLastPathComponent().lastPathComponent == "CloudStorage" {
             return symbol("cloud.fill", color: .systemBlue, size: size * 0.86)
@@ -228,7 +236,8 @@ extension NSMenu {
         autoenablesItems = false
         for item in items { addItem(item) }
     }
-    func below(_ view: NSView) {
+    @MainActor func below(_ view: NSView) {
+        Shortcuts.updateMenu(self)
         popUp(positioning: nil, at: NSPoint(x: 0, y: view.isFlipped ? view.bounds.height + 4 : -4), in: view)
     }
 }

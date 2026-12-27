@@ -184,4 +184,175 @@ final class FolderViewsTests: XCTestCase {
             }
         }
     }
+
+    func testVersion13SettingsStillDecodeAsIconsOrDetails() throws {
+        for grid in [false, true] {
+            let legacy = FolderViewSettings(grid: grid, iconSize: 48, grouping: .size)
+            let data = try PropertyListEncoder().encode(legacy)
+            let decoded = try PropertyListDecoder().decode(FolderViewSettings.self, from: data)
+            XCTAssertEqual(decoded.resolvedMode, grid ? .icons : .details)
+            XCTAssertEqual(decoded.iconSize, 48)
+            XCTAssertEqual(decoded.grouping, .size)
+        }
+    }
+
+    @MainActor
+    func testListFillsColumnsVerticallyAndScrollsToSelection() throws {
+        try withBrowser { browser, _ in
+            let files = (0..<170).map { file("File \($0)") }
+            browser.viewMode = .list
+            browser.display(files, search: false, selecting: [])
+            browser.layoutSubtreeIfNeeded()
+            let grid = browser.tiles
+            let layout = try XCTUnwrap(grid.collectionViewLayout)
+            let a = try XCTUnwrap(layout.layoutAttributesForItem(at: IndexPath(item: 0, section: 0)))
+            let b = try XCTUnwrap(layout.layoutAttributesForItem(at: IndexPath(item: 1, section: 0)))
+            let offset = try XCTUnwrap(layout.layoutAttributesForItem(at: IndexPath(item: 23, section: 0)))
+            XCTAssertEqual(a.frame.minX, b.frame.minX)
+            XCTAssertGreaterThan(b.frame.minY, a.frame.minY)
+            XCTAssertGreaterThan(offset.frame.minX, a.frame.minX)
+            XCTAssertGreaterThan(grid.frame.width, browser.bounds.width)
+            let point = NSPoint(x: offset.frame.midX, y: offset.frame.midY)
+            XCTAssertEqual(grid.indexPathForItem(at: point), IndexPath(item: 23, section: 0))
+            XCTAssertEqual(grid.item(at: IndexPath(item: 0, section: 0))?.imageView?.frame.height, 16)
+            browser.select([162])
+            let anchor = try XCTUnwrap(browser.renameAnchor())
+            XCTAssertTrue(browser.bounds.intersects(anchor))
+            XCTAssertEqual(browser.selected, [files[162]])
+            browser.setFrameSize(NSSize(width: 375, height: 240))
+            browser.layoutSubtreeIfNeeded()
+            let moved = try XCTUnwrap(layout.layoutAttributesForItem(at: IndexPath(item: 23, section: 0)))
+            XCTAssertGreaterThan(moved.frame.minX, offset.frame.minX)
+            XCTAssertTrue(browser.bounds.intersects(try XCTUnwrap(browser.renameAnchor())))
+        }
+    }
+
+    @MainActor
+    func testLayoutsPreserveGroupedSelectionDragAndRenameTargets() throws {
+        try withBrowser { browser, _ in
+            let files = (0..<120).map { file("File \($0)", kind: $0 < 60 ? "Archive" : "Text", size: Int64($0)) }
+            browser.display(files, search: false, selecting: [files[18].url, files[112].url])
+            browser.group(by: .kind)
+            for mode in [FileViewMode.content, .list, .tiles, .icons, .details, .list, .content] {
+                browser.viewMode = mode
+                browser.layoutSubtreeIfNeeded()
+                XCTAssertEqual(browser.selected, [files[18], files[112]], mode.rawValue)
+                if mode != .details {
+                    XCTAssertEqual(browser.tiles.numberOfSections, 2)
+                    let path = IndexPath(item: 52, section: 1)
+                    XCTAssertEqual(browser.collectionView(browser.tiles, pasteboardWriterForItemAt: path) as? NSURL,
+                                   files[112].url as NSURL)
+                    browser.select([112])
+                    let anchor = try XCTUnwrap(browser.renameAnchor(), mode.rawValue)
+                    XCTAssertTrue(browser.bounds.intersects(anchor), "\(mode) \(anchor)")
+                    let tile = try XCTUnwrap(browser.tiles.item(at: path))
+                    XCTAssertEqual(tile.textField?.stringValue, "File 112")
+                    let point = NSPoint(x: tile.view.frame.midX, y: tile.view.frame.midY)
+                    XCTAssertEqual(browser.tiles.indexPathForItem(at: point), path)
+                    if mode == .list {
+                        let headers = browser.tiles.visibleSupplementaryViews(ofKind: NSCollectionView.elementKindSectionHeader)
+                        XCTAssertFalse(headers.isEmpty)
+                    }
+                    browser.select([18, 112])
+                }
+            }
+        }
+    }
+
+    @MainActor
+    func testTilesAndContentReflowWithoutOverlappingText() throws {
+        try withBrowser { browser, _ in
+            let files = (0..<15).map { file("Report \($0)", size: 2_000, modified: Date()) }
+            browser.display(files, search: false, selecting: [files[0].url])
+            for mode in [FileViewMode.content, .tiles] {
+                browser.viewMode = mode
+                for width in [900, 380, 245, 730] {
+                    browser.setFrameSize(NSSize(width: width, height: 480))
+                    browser.layoutSubtreeIfNeeded()
+                    let item = try XCTUnwrap(browser.tiles.item(at: IndexPath(item: 0, section: 0)))
+                    let other = try XCTUnwrap(browser.tiles.item(at: IndexPath(item: 1, section: 0)))
+                    let frame = item.view.frame
+                    XCTAssertEqual(item.imageView?.frame.height, 48)
+                    XCTAssertLessThanOrEqual(frame.maxX, browser.bounds.width)
+                    if mode == .content {
+                        let scroll = try XCTUnwrap(browser.tiles.enclosingScrollView)
+                        XCTAssertEqual(frame.width, scroll.contentSize.width - 8, accuracy: 1)
+                        XCTAssertLessThan(frame.minY, other.view.frame.minY)
+                    } else if width >= 700 {
+                        XCTAssertEqual(frame.minY, other.view.frame.minY)
+                        XCTAssertLessThan(frame.maxX, other.view.frame.minX)
+                    }
+                    let fields = item.view.subviews.compactMap { $0 as? NSTextField }.filter { !$0.isHidden }
+                    XCTAssertGreaterThanOrEqual(fields.count, 3)
+                    XCTAssertTrue(fields.contains { $0.stringValue == "Text" })
+                    for field in fields {
+                        XCTAssertTrue(item.view.bounds.contains(field.frame))
+                        XCTAssertFalse(fields.contains { $0 !== field && field.frame.intersects($0.frame) })
+                    }
+                }
+            }
+        }
+    }
+
+    @MainActor
+    func testNewModesPersistPerFolderAndPropagateToUncustomizedFolders() throws {
+        try withBrowser { browser, _ in
+            let first = file("First", kind: "File folder").url
+            let second = file("Second", kind: "File folder").url
+            let tab = ExplorerTab(first)
+            browser.configure(for: tab.current, tab: tab)
+            browser.viewMode = .tiles
+            tab.go(Visit(folder: second))
+            browser.configure(for: tab.current, tab: tab)
+            XCTAssertEqual(browser.viewMode, .tiles)
+            browser.viewMode = .content
+            tab.previous()
+            browser.configure(for: tab.current, tab: tab)
+            XCTAssertEqual(browser.viewMode, .tiles)
+            let other = ExplorerTab(second)
+            browser.configure(for: other.current, tab: other)
+            XCTAssertEqual(browser.viewMode, .content)
+        }
+    }
+
+    @MainActor
+    func testListArrowsMoveBetweenRowsAndColumns() throws {
+        try withBrowser { browser, _ in
+            let files = (0..<150).map { file("Item " + String($0)) }
+            browser.viewMode = .list
+            browser.display(files, search: false, selecting: [files[0].url])
+            browser.layoutSubtreeIfNeeded()
+            let grid = browser.tiles
+            grid.moveDown(nil)
+            XCTAssertEqual(browser.selected, [files[1]])
+            grid.moveRight(nil)
+            XCTAssertNotEqual(browser.selected, [files[1]])
+            grid.moveLeft(nil)
+            XCTAssertEqual(browser.selected, [files[1]])
+        }
+    }
+
+    @MainActor
+    func testRapidModeChangesWithEmptyFoldersAndNarrowPanes() throws {
+        try withBrowser { browser, _ in
+            let files = (0..<100).map { file("Test " + String($0), kind: "Type " + String($0 % 7)) }
+            browser.group(by: .kind)
+            browser.iconSize = 128
+            for width in [560, 183, 330] {
+                browser.setFrameSize(NSSize(width: width, height: 290))
+                for mode in FileViewMode.allCases {
+                    browser.display(files, search: false, selecting: [files[71].url])
+                    browser.viewMode = mode
+                    browser.applyTheme()
+                    browser.layoutSubtreeIfNeeded()
+                    XCTAssertEqual(browser.selected, [files[71]])
+                    let frame = try XCTUnwrap(browser.renameAnchor(), mode.rawValue)
+                    XCTAssertTrue(browser.bounds.intersects(frame), "\(mode), \(frame)")
+                    browser.display([], search: true, selecting: [])
+                    browser.layoutSubtreeIfNeeded()
+                    XCTAssertNil(browser.renameAnchor())
+                }
+            }
+        }
+    }
 }

@@ -32,15 +32,19 @@ extension ExplorerController {
         updateUI()
     }
     func displayGrid(_ grid: Bool, size: Int? = nil) {
+        displayMode(grid ? .icons : .details, size: size)
+    }
+    func displayMode(_ mode: FileViewMode, size: Int? = nil) {
         guard !visit.overview else { return }
         if let size {
             tab.iconSize = size
             browser.iconSize = size
             UserDefaults.standard.set(size, forKey: "iconSize")
         }
-        tab.grid = grid
-        UserDefaults.standard.set(grid, forKey: "grid")
-        browser.grid = grid
+        browser.viewMode = mode
+        tab.viewMode = mode
+        tab.grid = browser.grid
+        UserDefaults.standard.set(browser.grid, forKey: "grid")
         focus()
         updateUI()
     }
@@ -79,10 +83,13 @@ extension ExplorerController {
         let sizes = [("Extra large icons", 128), ("Large icons", 74), ("Medium icons", 48), ("Small icons", 32)]
         let options: [NSMenuItem] = sizes.map { name, size in
             ActionItem(name, icon: size == 32 ? "list.bullet.rectangle" : "square.grid.2x2",
-                enabled: folder, checked: browser.grid && browser.iconSize == size) { self.displayGrid(true, size: size) }
+                enabled: folder, checked: browser.viewMode == .icons && browser.iconSize == size) { self.displayGrid(true, size: size) }
         }
         return NSMenu(options + [
-            ActionItem("Details", icon: "list.bullet", key: "2", enabled: folder, checked: !browser.grid) { self.displayGrid(false) },
+            ActionItem("List", icon: "list.bullet", enabled: folder, checked: browser.viewMode == .list) { self.displayMode(.list) },
+            ActionItem("Details", icon: "tablecells", key: "2", enabled: folder, checked: browser.viewMode == .details) { self.displayGrid(false) },
+            ActionItem("Tiles", icon: "square.grid.2x2", enabled: folder, checked: browser.viewMode == .tiles) { self.displayMode(.tiles) },
+            ActionItem("Content", icon: "list.bullet.rectangle", enabled: folder, checked: browser.viewMode == .content) { self.displayMode(.content) },
             .separator(),
             ActionItem("Compact view", enabled: folder, checked: browser.compact) {
                 self.browser.compact.toggle()
@@ -113,9 +120,11 @@ extension ExplorerController {
             .separator(),
             ActionItem(history.undoTitle, icon: "arrow.uturn.backward", key: "z", enabled: history.canUndo && !busy) { self.undo() },
             ActionItem(history.redoTitle, icon: "arrow.uturn.forward", key: "z", modifiers: [.command, .shift], enabled: history.canRedo && !busy) { self.redo() },
+            ActionItem("Map network drive…", icon: "network") { self.showNetwork() },
+            ActionItem("Compare folders…", icon: "rectangle.split.2x1", enabled: !busy) { self.compareFolders() },
             ActionItem("Batch rename…", icon: "character.cursor.ibeam", enabled: !busy && !visit.inArchive && !selected.isEmpty) { self.batchRename() },
             ActionItem("Select all", icon: "checkmark.square", key: "a", enabled: !visit.overview) { self.browser.selectAllFiles() },
-            ActionItem("Compress to ZIP file", icon: "doc.zipper", enabled: writableLocation && !selected.isEmpty) { self.compressSelection() },
+            compressionMenuItem(enabled: writableLocation && !selected.isEmpty),
             ActionItem("Copy as path", icon: "link", enabled: !visit.overview && !visit.inArchive) { self.copyPath() },
             ActionItem("Properties", icon: "info.circle", key: "i", enabled: selected.count == 1 && !visit.inArchive) { self.properties() },
             ActionItem("Show in Finder", icon: "magnifyingglass", enabled: visit.folder.isFileURL) {
@@ -123,7 +132,8 @@ extension ExplorerController {
             }
         ])
     }
-    func contextMenu() -> NSMenu {
+    func contextMenu() -> NSMenu { Shortcuts.updateMenu(fileActions()) }
+    private func fileActions() -> NSMenu {
         if visit.inArchive { return archiveMenu() }
         let items = selected
         if items.isEmpty {
@@ -186,7 +196,7 @@ extension ExplorerController {
         menu.addItem(ActionItem("Copy as path", icon: "link") { self.copyPath() })
         if one { menu.addItem(ActionItem("Rename", icon: "character.cursor.ibeam", enabled: !busy) { self.rename() }) }
         menu.addItem(ActionItem("Batch rename…", icon: "textformat.123", enabled: !busy) { self.batchRename() })
-        menu.addItem(ActionItem("Compress to ZIP file", icon: "doc.zipper", enabled: writableLocation) { self.compressSelection() })
+        menu.addItem(compressionMenuItem(enabled: writableLocation))
         menu.addItem(ActionItem("Share", icon: "square.and.arrow.up") { self.share() })
         menu.addItem(ActionItem("Move to Trash", icon: "trash", enabled: !busy) { self.trashSelected() })
         menu.addItem(.separator())
@@ -202,75 +212,85 @@ extension ExplorerController {
         if panel.runModal() == .OK, let url = panel.url { navigate(url) }
     }
 
+    @discardableResult func performShortcut(_ command: ShortcutCommand) -> Bool {
+        switch command {
+        case .launcher: return false
+        case .newWindow: (NSApp.delegate as? ExplorerApp)?.newWindow()
+        case .newTab: newTab()
+        case .closeTab: closeTab(index)
+        case .nextTab: chooseTab((index+1)%tabs.count)
+        case .previousTab: chooseTab((index+tabs.count-1)%tabs.count)
+        case .openFolder: openFolder()
+        case .back: back()
+        case .forward: forward()
+        case .up: up()
+        case .address: nav.address.edit()
+        case .find: find()
+        case .refresh: refresh()
+        case .home: navigate(Locations.home)
+        case .computer: navigate(Locations.computer)
+        case .newFolder: editName()
+        case .newDocument: editName(nil, folder: false)
+        case .rename: rename()
+        case .batchRename: batchRename()
+        case .properties: properties()
+        case .trash: trashSelected()
+        case .copyPath: copyPath()
+        case .compare: compareFolders()
+        case .split: toggleSplit()
+        case .switchPane:
+            guard ui.split else { return false }
+            activate(ui.other)
+        case .copyAcross: sendAcross(move: false)
+        case .moveAcross: sendAcross(move: true)
+        case .preview: togglePreview()
+        case .hidden: toggleHidden()
+        case .icons: displayGrid(true, size: 74)
+        case .list: displayMode(.list)
+        case .details: displayMode(.details)
+        case .tiles: displayMode(.tiles)
+        case .content: displayMode(.content)
+        }
+        return true
+    }
+
     func handleKey(_ event: NSEvent) -> Bool {
         if renameEditor != nil { return handleRenameKey(event) }
         let flags = event.modifierFlags.intersection([.command, .control, .shift, .option])
         let key = event.charactersIgnoringModifiers?.lowercased() ?? ""
         let editing = window?.firstResponder is NSTextView
         let code = event.keyCode
+        if let command = Shortcuts.match(event, editing: editing) { return performShortcut(command) }
         if flags == .control || flags == .command {
             switch key {
-            case "l": nav.address.edit()
-            case "f", "e": find()
-            case "t": newTab()
-            case "w": closeTab(index)
-            case "n": (NSApp.delegate as? ExplorerApp)?.newWindow()
-            case "o": openFolder()
-            case "r": refresh()
-            case "1": displayGrid(true)
-            case "2": displayGrid(false)
-            case "[": back()
-            case "]": forward()
             case "a", "c", "v", "x", "z", "y": editCommand(key)
-            case "i": properties()
             default:
-                if code == 48 { chooseTab((index+1)%tabs.count) }
-                else if !editing && code == 126 { up() }
+                if !editing && code == 126 { up() }
                 else if !editing && code == 125 { openSelection() }
-                else if !editing && code == 51 { trashSelected() }
                 else { return false }
             }
             return true
         }
         if flags == [.control, .shift] || flags == [.command, .shift] {
             switch code {
-            case 15: batchRename()
             case 6: editCommand("y")
-            case 1: toggleSplit()
             case 18: displayGrid(true, size: 128)
             case 19: displayGrid(true, size: 74)
             case 20: displayGrid(true, size: 48)
             case 21: displayGrid(true, size: 32)
+            case 23: displayMode(.list)
             case 22: displayGrid(false)
-            case 45: editName()
-            case 47: toggleHidden()
-            case 48: chooseTab((index+tabs.count-1)%tabs.count)
-            case 8: copyPath()
-            default: return false
-            }
-            return true
-        }
-        if flags == .option {
-            switch code {
-            case 123: back()
-            case 124: forward()
-            case 126: up()
-            case 2: nav.address.edit()
-            case 35: togglePreview()
-            case 36: properties()
+            case 26: displayMode(.tiles)
+            case 28: displayMode(.content)
             default: return false
             }
             return true
         }
         guard flags.isEmpty, !editing else { return false }
         switch code {
-        case 48, 97:
+        case 48:
             guard ui.split else { return false }
             activate(ui.other)
-        case 120: rename() // F2
-        case 99: find() // F3
-        case 118: nav.address.edit() // F4
-        case 96: refresh() // F5
         case 51: back()
         case 117: trashSelected() // Forward Delete
         case 36, 76:
@@ -279,6 +299,7 @@ extension ExplorerController {
         case 49: if visit.overview { return false }; togglePreview()
         case 53:
             if visit.searching { clearSearch() }
+            else if visit.folder.onExternalVolume && pane.loading { stopWaiting(for: pane, timedOut: false) }
             else if !FileClipboard.cutURLs.isEmpty { FileClipboard.finishMove(FileClipboard.pasteboard.changeCount); updateClipboard() }
             else { browser.clearSelection() }
         default: return false

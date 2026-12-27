@@ -36,15 +36,24 @@ final class ExplorerController: NSWindowController, NSWindowDelegate, NSSearchFi
     var tab: ExplorerTab { tabs[index] }
     var visit: Visit { tab.current }
     var selected: [FileItem] { visit.overview ? [] : browser.selected }
-    var writableLocation: Bool { visit.folder.isFileURL && !visit.searching && !busy && pane.loadError == nil }
+    var writableLocation: Bool { visit.folder.isFileURL && !visit.searching && !busy && pane.loadError == nil && !(pane.loading && visit.folder.onExternalVolume) }
     var busy = false
     var resolveTransferConflict: ((TransferConflict) -> TransferDecision)?
     var renameEditor: RenameEditor?
+    var connection: NetworkConnection?
     var operationStatus = ""
     let history = FileHistory()
     var hidden = UserDefaults.standard.bool(forKey: "showHidden")
     var didClose: (() -> Void)?
     private static let workers: OperationQueue = {
+        let queue = OperationQueue()
+        queue.maxConcurrentOperationCount = 4
+        queue.qualityOfService = .userInitiated
+        return queue
+    }()
+    // A pending system authorisation or stalled network read should never
+    // consume the workers responsible for local folders.
+    private static let volumeReaders: OperationQueue = {
         let queue = OperationQueue()
         queue.maxConcurrentOperationCount = 4
         queue.qualityOfService = .userInitiated
@@ -108,6 +117,16 @@ final class ExplorerController: NSWindowController, NSWindowDelegate, NSSearchFi
         nav.address.onCommit = { [weak self] text in
             guard let self else { return }
             focus()
+            let raw = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if raw.hasPrefix("\\\\") || raw.hasPrefix("//") ||
+                ["https://", "http://", "smb://"].contains(where: { raw.lowercased().hasPrefix($0) }) {
+                guard let share = NetworkShare(raw) else {
+                    alert("Check the address", "Use a valid share path without a username or password.")
+                    return
+                }
+                showNetwork(share.url.absoluteString)
+                return
+            }
             guard let url = Locations.resolve(text, relativeTo: visit.folder) else { return }
             openURL(url)
         }
@@ -122,8 +141,8 @@ final class ExplorerController: NSWindowController, NSWindowDelegate, NSSearchFi
             guard let self else { return }
             newTab(tabs[index].current.folder)
         }
-        sidebar.onNavigate = { [weak self] url in self?.navigate(url) }
-        sidebar.onNewTab = { [weak self] url in self?.newTab(url) }
+        sidebar.onNavigate = { [weak self] url in self?.openPlace(url, inNewTab: false) }
+        sidebar.onNewTab = { [weak self] url in self?.openPlace(url, inNewTab: true) }
         sidebar.canDrop = { [weak self] _ in self?.busy == false }
         sidebar.onDrop = { [weak self] urls, target, move in self?.transfer(urls, to: target, move: move) }
         sidebar.onPinsChanged = { [weak self] in self?.updateOverview() }
@@ -136,6 +155,7 @@ final class ExplorerController: NSWindowController, NSWindowDelegate, NSSearchFi
         return true
     }
     func windowWillClose(_ notification: Notification) {
+        connection?.cancel()
         renameEditor?.cancel()
         ui.panes.forEach { $0.stop() }
         NotificationCenter.default.removeObserver(self)
@@ -150,6 +170,21 @@ final class ExplorerController: NSWindowController, NSWindowDelegate, NSSearchFi
 
     func openURL(_ url: URL) {
         guard url.isFileURL else { navigate(url); return }
+        if url.onExternalVolume {
+            let destination = pane
+            let token = destination.generation
+            DispatchQueue.global(qos: .userInitiated).async { [weak self, weak destination] in
+                let result = Result { try Files.item(url) }
+                DispatchQueue.main.async { [weak self, weak destination] in
+                    guard let self, let destination, destination === pane, destination.generation == token else { return }
+                    switch result {
+                    case .success(let item): open(item)
+                    case .failure(let error): alert("Couldn’t open “" + url.lastPathComponent + "”", error.localizedDescription)
+                    }
+                }
+            }
+            return
+        }
         do { open(try Files.item(url)) }
         catch { alert("Couldn’t open “" + url.lastPathComponent + "”", error.localizedDescription) }
     }
@@ -253,7 +288,7 @@ final class ExplorerController: NSWindowController, NSWindowDelegate, NSSearchFi
         nav.up.isEnabled = visit.searching || Locations.parent(visit.folder) != nil
         nav.search.placeholderAttributedString = NSAttributedString(string: "Search " + Locations.title(visit.scope),
             attributes: [.foregroundColor: Palette.muted, .font: NSFont.systemFont(ofSize: 13)])
-        nav.search.toolTip = visit.inArchive ? "Search names inside this archive" : "Search names and indexed content. Try name:report, ext:pdf or content:invoice."
+        nav.search.toolTip = visit.inArchive ? "Search names inside this archive" : "Try ext:pdf size:>1MB, datemodified:this week or content:invoice."
         nav.search.stringValue = visit.query
         window?.title = visit.title + " – File Explorer"
         sidebar.select(visit.folder.archive?.source.deletingLastPathComponent() ?? visit.folder)
@@ -373,7 +408,33 @@ final class ExplorerController: NSWindowController, NSWindowDelegate, NSSearchFi
             }
         }
         p.job = operation
-        Self.workers.addOperation(operation)
+        if target.folder.onExternalVolume {
+            Self.volumeReaders.addOperation(operation)
+            guard !target.searching else { return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak p] in
+                guard let p, p.generation == request, p.loading else { return }
+                p.setMessage("Waiting for the drive…\n\nCheck for a macOS access prompt. Press Esc to stop waiting.")
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 45) { [weak self, weak p] in
+                guard let p, p.generation == request else { return }
+                self?.stopWaiting(for: p, timedOut: true)
+            }
+        } else { Self.workers.addOperation(operation) }
+    }
+
+    func stopWaiting(for p: ExplorerPane, timedOut: Bool) {
+        guard p.loading, p.visit.folder.onExternalVolume, !p.visit.searching else { return }
+        p.job?.cancel()
+        p.job = nil
+        p.generation = UUID()
+        p.loading = false
+        let summary = timedOut ? "The drive didn’t respond in time." : "Stopped waiting for the drive."
+        p.loadError = summary
+        p.switching = true
+        p.browser.display([], search: false, selecting: [])
+        p.switching = false
+        p.setMessage(summary + "\n\nCheck the connection and macOS volume permissions, then press F5 or Refresh.")
+        updateUI()
     }
 
     func selectionChanged(in p: ExplorerPane) {
@@ -417,7 +478,7 @@ final class ExplorerController: NSWindowController, NSWindowDelegate, NSSearchFi
         bar.list.isEnabled = folder
         bar.grid.isEnabled = folder
         bar.list.active = folder && !browser.grid
-        bar.grid.active = folder && browser.grid
+        bar.grid.active = folder && browser.viewMode == .icons
         if busy || loading { bar.progress.startAnimation(nil) } else { bar.progress.stopAnimation(nil) }
         var text: String
         if busy { text = operationStatus }

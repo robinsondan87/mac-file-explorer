@@ -1,6 +1,6 @@
 import AppKit
 
-/// Both presentations use one ordering. Only the visible presentation owns a selection.
+/// All presentations use one ordering. Only the visible presentation owns a selection.
 final class FileBrowser: NSView {
     var onOpen: ((FileItem) -> Void)?
     var onSelection: (() -> Void)?
@@ -40,7 +40,8 @@ final class FileBrowser: NSView {
         defer { loadingPreferences = false }
         let key = FolderViewSettings.key(for: visit)
         let defaults = FolderViewSettings(grid: tab.grid, iconSize: tab.iconSize,
-            compact: UserDefaults.standard.bool(forKey: "compact"), sortKey: tab.sortKey, ascending: tab.ascending)
+            compact: UserDefaults.standard.bool(forKey: "compact"), sortKey: tab.sortKey, ascending: tab.ascending,
+            mode: tab.viewMode)
         let settings = tab.folderViews[key] ?? (visit.overview ? nil : viewStore.load(key)) ?? defaults
         activeTab = tab
         preferenceKey = visit.overview ? nil : key
@@ -48,7 +49,7 @@ final class FileBrowser: NSView {
         display([], search: visit.searching, selecting: [])
         compact = settings.compact
         iconSize = settings.iconSize
-        grid = settings.grid
+        viewMode = settings.resolvedMode
         sort(by: settings.sortKey, ascending: settings.ascending)
         applyColumns(settings.columns)
         if !visit.overview { remember() }
@@ -57,7 +58,7 @@ final class FileBrowser: NSView {
     func remember() {
         guard let key = preferenceKey, let tab = activeTab else { return }
         let settings = FolderViewSettings(grid: grid, iconSize: iconSize, compact: compact,
-            sortKey: sortKey, ascending: ascending, grouping: grouping, columns: columns)
+            sortKey: sortKey, ascending: ascending, grouping: grouping, columns: columns, mode: viewMode)
         // A tab's history holds at most 150 earlier visits. Keep independent
         // state while a folder is reachable with Back or Forward.
         if tab.folderViews.count >= 150, tab.folderViews[key] == nil {
@@ -66,6 +67,7 @@ final class FileBrowser: NSView {
         }
         tab.folderViews[key] = settings
         tab.grid = grid
+        tab.viewMode = viewMode
         tab.iconSize = iconSize
         tab.sortKey = sortKey
         tab.ascending = ascending
@@ -141,8 +143,17 @@ final class FileBrowser: NSView {
         table.headerView?.needsDisplay = true
     }
 
+    override func resizeSubviews(withOldSize oldSize: NSSize) {
+        if grid && bounds.width < oldSize.width {
+            let scroller = max(0, oldSize.width - gridScroll.contentSize.width)
+            tiles.prepareForResize(to: NSSize(width: bounds.width - scroller, height: bounds.height))
+        }
+        super.resizeSubviews(withOldSize: oldSize)
+    }
+
     override func layout() {
         super.layout()
+        if grid { tiles.updateMetrics() }
         let width = tableScroll.contentSize.width
         guard width > 0, width != lastWidth, !applyingColumns else { return }
         lastWidth = width
@@ -172,16 +183,28 @@ final class FileBrowser: NSView {
     private(set) var sortKey = "name"
     private(set) var ascending = true
 
-    var grid = false {
+    var grid: Bool {
+        get { viewMode != .details }
+        set { viewMode = newValue ? .icons : .details }
+    }
+
+    var viewMode = FileViewMode.details {
         didSet {
-            guard oldValue != grid else { return }
-            let selection = selectedIndices(inGrid: oldValue)
+            guard oldValue != viewMode else { return }
+            let selection = selectedIndices(inGrid: oldValue != .details)
             let refocus = window?.firstResponder === table || window?.firstResponder === tiles
+            updating = true
             // A hidden scroll view still lays out on resize. Empty its backing
             // rows before another directory can invalidate their indexes.
-            if grid { table.reloadData() } else { tiles.reloadData() }
+            if oldValue == .details { table.reloadData() }
+            if !grid { tiles.reloadData() }
             tableScroll.isHidden = grid
             gridScroll.isHidden = !grid
+            if grid {
+                gridScroll.hasHorizontalScroller = viewMode == .list
+                gridScroll.hasVerticalScroller = viewMode != .list
+                tiles.setPresentation(viewMode)
+            }
             reload(selecting: selection)
             if !loadingPreferences { remember() }
             if refocus { focus() }
@@ -293,7 +316,7 @@ final class FileBrowser: NSView {
             tiles.selectionIndexPaths = gridPaths(rows)
             if !preserveScroll {
                 if let first = rows.first {
-                    tiles.scrollToItems(at: [sections.path(forItem: first)], scrollPosition: .nearestHorizontalEdge)
+                    tiles.reveal(sections.path(forItem: first))
                 } else {
                     tiles.scroll(.zero)
                 }
@@ -345,7 +368,7 @@ final class FileBrowser: NSView {
         guard let index = indexes.first else { return nil }
         if grid {
             let path = sections.path(forItem: index)
-            tiles.scrollToItems(at: [path], scrollPosition: .nearestHorizontalEdge)
+            tiles.reveal(path)
             tiles.layoutSubtreeIfNeeded()
             guard let text = tiles.item(at: path)?.textField else { return nil }
             return text.convert(text.bounds, to: self)

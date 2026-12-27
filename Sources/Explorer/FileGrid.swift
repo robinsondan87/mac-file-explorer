@@ -20,39 +20,93 @@ fileprivate enum IconPreset: Int {
         let width = height + 12
         return NSRect(x: (tileSize.width - width) / 2, y: 43, width: width, height: height)
     }
-
-    var labelFrame: NSRect {
-        if self == .small { return NSRect(x: 42, y: 11, width: tileSize.width - 47, height: 18) }
-        return NSRect(x: 4, y: 4, width: tileSize.width - 8, height: 34)
-    }
 }
 
 final class FileGrid: NSCollectionView {
     weak var browser: FileBrowser?
     private var prefix = ""
     private var typedAt: TimeInterval = 0
+    private var presentation = FileViewMode.icons
+    private var viewport = NSSize.zero
     fileprivate var preset: IconPreset = .large {
         didSet {
-            guard oldValue != preset, let layout = collectionViewLayout as? NSCollectionViewFlowLayout else { return }
+            guard oldValue != preset, presentation == .icons else { return }
             let selection = selectionIndexPaths
             let anchor = selection.min() ?? indexPathsForVisibleItems().min()
-            layout.itemSize = preset.tileSize
+            updateMetrics()
             reloadData()
             selectionIndexPaths = selection
             if let anchor, anchor.section < numberOfSections, anchor.item < numberOfItems(inSection: anchor.section) {
-                scrollToItems(at: [anchor], scrollPosition: .nearestHorizontalEdge)
+                reveal(anchor)
             }
         }
     }
 
+    func reveal(_ path: IndexPath) {
+        scrollToItems(at: [path], scrollPosition: presentation == .list ? .nearestVerticalEdge : .nearestHorizontalEdge)
+    }
+
+    func setPresentation(_ mode: FileViewMode) {
+        setAccessibilityLabel("Files in " + mode.rawValue + " view")
+        scroll(.zero)
+        let size = enclosingScrollView?.contentSize ?? bounds.size
+        setFrameSize(size)
+        presentation = mode
+        if mode == .list {
+            // AppKit uses the flow direction to size the scrollable document.
+            let layout = FileListLayout()
+            layout.scrollDirection = .horizontal
+            collectionViewLayout = layout
+        } else {
+            let layout = NSCollectionViewFlowLayout()
+            let inset: CGFloat = mode == .content ? 4 : 12
+            layout.sectionInset = NSEdgeInsets(top: inset, left: inset, bottom: inset, right: inset)
+            layout.minimumLineSpacing = mode == .content ? 0 : 4
+            layout.minimumInteritemSpacing = 4
+            layout.itemSize = itemSize(in: size)
+            collectionViewLayout = layout
+        }
+        viewport = size
+    }
+
+    private func itemSize(in size: NSSize) -> NSSize {
+        switch presentation {
+        case .content:
+            return NSSize(width: max(1, floor(size.width) - 8), height: 70)
+        case .tiles:
+            let width = max(1, floor(size.width) - 24)
+            let columns = max(1, floor((width + 4) / 254))
+            return NSSize(width: floor((width + 4) / columns) - 4, height: 68)
+        default:
+            return NSSize(width: min(max(1, floor(size.width) - 24), preset.tileSize.width),
+                          height: preset.tileSize.height)
+        }
+    }
+
+    func prepareForResize(to newSize: NSSize) {
+        // AppKit can ask the flow layout for its new rows during the resize,
+        // before the parent browser's next layout pass.
+        if newSize.width < frame.width, presentation != .list,
+           let layout = collectionViewLayout as? NSCollectionViewFlowLayout {
+            let size = itemSize(in: newSize)
+            if layout.itemSize.width > size.width { layout.itemSize = size }
+        }
+    }
+
+    func updateMetrics() {
+        guard let size = enclosingScrollView?.contentSize else { return }
+        if presentation != .list, let flow = collectionViewLayout as? NSCollectionViewFlowLayout {
+            let needed = itemSize(in: size)
+            if flow.itemSize != needed { flow.itemSize = needed }
+        } else if size != viewport {
+            collectionViewLayout?.invalidateLayout()
+        }
+        viewport = size
+    }
+
     override init(frame: NSRect) {
         super.init(frame: frame)
-        let layout = NSCollectionViewFlowLayout()
-        layout.itemSize = preset.tileSize
-        layout.minimumLineSpacing = 4
-        layout.minimumInteritemSpacing = 4
-        layout.sectionInset = NSEdgeInsets(top: 12, left: 12, bottom: 12, right: 12)
-        collectionViewLayout = layout
+        collectionViewLayout = NSCollectionViewFlowLayout()
         backgroundColors = [Palette.surface]
         isSelectable = true
         allowsMultipleSelection = true
@@ -68,6 +122,17 @@ final class FileGrid: NSCollectionView {
     }
 
     required init?(coder: NSCoder) { fatalError() }
+
+    override func scrollWheel(with event: NSEvent) {
+        // A traditional mouse has no horizontal wheel for List's columns.
+        guard presentation == .list, !event.hasPreciseScrollingDeltas, event.scrollingDeltaX == 0,
+              let scroll = enclosingScrollView else { super.scrollWheel(with: event); return }
+        let clip = scroll.contentView
+        var target = clip.bounds
+        target.origin.x -= event.scrollingDeltaY * 48
+        clip.scroll(to: clip.constrainBoundsRect(target).origin)
+        scroll.reflectScrolledClipView(clip)
+    }
 
     override func menu(for event: NSEvent) -> NSMenu? {
         let path = indexPathForItem(at: convert(event.locationInWindow, from: nil))
@@ -100,7 +165,7 @@ final class FileGrid: NSCollectionView {
             let name = browser.items[index].name
             if name.range(of: prefix, options: [.anchored, .caseInsensitive, .diacriticInsensitive]) != nil {
                 browser.select([index])
-                scrollToItems(at: [browser.sections.path(forItem: index)], scrollPosition: .nearestHorizontalEdge)
+                reveal(browser.sections.path(forItem: index))
                 return
             }
         }
@@ -142,7 +207,7 @@ extension FileBrowser: NSCollectionViewDataSource, NSCollectionViewDelegateFlowL
         let tile = collectionView.makeItem(withIdentifier: FileTile.id, for: indexPath) as! FileTile
         guard let index = sections.item(at: indexPath) else { return tile }
         let item = items[index]
-        tile.configure(item, cut: isCut(item), preset: tiles.preset)
+        tile.configure(item, cut: isCut(item), mode: viewMode, preset: tiles.preset)
         return tile
     }
 
@@ -185,17 +250,9 @@ private final class FileTile: NSCollectionViewItem {
 
     override func loadView() {
         let tile = TileBackground(frame: .zero)
-        let icon = NSImageView()
-        icon.imageScaling = .scaleProportionallyUpOrDown
-        let label = NSTextField(wrappingLabelWithString: "")
-        label.font = .systemFont(ofSize: 13)
-        label.cell?.truncatesLastVisibleLine = true
-        label.isSelectable = false
-        tile.addSubview(icon)
-        tile.addSubview(label)
         view = tile
-        imageView = icon
-        textField = label
+        imageView = tile.icon
+        textField = tile.name
     }
 
     private func updateSelection() {
@@ -209,21 +266,22 @@ private final class FileTile: NSCollectionViewItem {
         thumbnail = nil
     }
 
-    func configure(_ item: FileItem, cut: Bool, preset: IconPreset) {
-        view.toolTip = item.url.path
-        let small = preset == .small
-        textField?.frame = preset.labelFrame
-        textField?.maximumNumberOfLines = small ? 1 : 2
-        textField?.alignment = small ? .left : .center
-        textField?.lineBreakMode = small ? .byTruncatingMiddle : .byWordWrapping
+    func configure(_ item: FileItem, cut: Bool, mode: FileViewMode, preset: IconPreset) {
+        view.toolTip = Locations.displayPath(item.url)
+        let multiline = mode == .icons && preset != .small
+        textField?.maximumNumberOfLines = multiline ? 2 : 1
+        textField?.alignment = multiline ? .center : .left
+        textField?.lineBreakMode = multiline ? .byWordWrapping : .byTruncatingMiddle
+        textField?.font = .systemFont(ofSize: mode == .content ? 14 : 13, weight: mode == .content ? .medium : .regular)
         textField?.stringValue = item.name
-        imageView?.frame = preset.iconFrame
-        imageView?.image = Icons.image(item.url, size: preset.iconFrame.height)
+        guard let background = view as? TileBackground else { return }
+        let iconSize = background.configure(item, mode: mode, preset: preset)
+        imageView?.image = Icons.image(item.url, size: iconSize.height)
         imageView?.alphaValue = cut || item.isHidden ? 0.48 : 1
         updateSelection()
-        guard item.url.isFileURL, !item.isFolder, let type = UTType(filenameExtension: item.url.pathExtension),
+        guard mode != .list, item.url.isFileURL, !item.isFolder, let type = UTType(filenameExtension: item.url.pathExtension),
               type.conforms(to: .image) || type.conforms(to: .pdf) || type.conforms(to: .movie) else { return }
-        let request = QLThumbnailGenerator.Request(fileAt: item.url, size: preset.iconFrame.size,
+        let request = QLThumbnailGenerator.Request(fileAt: item.url, size: iconSize,
                                                   scale: NSScreen.main?.backingScaleFactor ?? 2,
                                                   representationTypes: .thumbnail)
         thumbnail = request
@@ -238,19 +296,115 @@ private final class FileTile: NSCollectionViewItem {
 }
 
 private final class TileBackground: NSView {
+    let icon = NSImageView()
+    let name = NSTextField(wrappingLabelWithString: "")
+    private var mode = FileViewMode.icons
+    private var preset = IconPreset.large
+    private lazy var kind = label("", 12, .secondaryLabelColor)
+    private lazy var size = label("", 12, .secondaryLabelColor)
+    private lazy var date = label("", 12, .secondaryLabelColor)
+    private lazy var location = label("", 12, .secondaryLabelColor)
+    private static let modified: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateStyle = .medium
+        formatter.timeStyle = .short
+        return formatter
+    }()
     var selected = false { didSet { needsDisplay = true } }
     private var hovering = false { didSet { needsDisplay = true } }
     override init(frame: NSRect) {
         super.init(frame: frame)
+        icon.imageScaling = .scaleProportionallyUpOrDown
+        name.cell?.truncatesLastVisibleLine = true
+        name.isSelectable = false
+        addSubview(icon)
+        addSubview(name)
         addTrackingArea(NSTrackingArea(rect: .zero, options: [.inVisibleRect, .activeInKeyWindow, .mouseEnteredAndExited],
                                       owner: self, userInfo: nil))
     }
     required init?(coder: NSCoder) { fatalError() }
+    func configure(_ item: FileItem, mode: FileViewMode, preset: IconPreset) -> NSSize {
+        self.mode = mode
+        self.preset = preset
+        for view in subviews where view !== icon && view !== name { view.removeFromSuperview() }
+        switch mode {
+        case .icons, .details:
+            icon.frame = preset.iconFrame
+        case .list:
+            icon.frame = NSRect(x: 4, y: 4, width: 16, height: 16)
+        case .tiles, .content:
+            icon.frame = NSRect(x: 8, y: mode == .tiles ? 10 : 11, width: 48, height: 48)
+            kind.stringValue = item.kind
+            size.stringValue = item.size.map { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) } ?? ""
+            addSubview(kind)
+            addSubview(size)
+            if mode == .content {
+                date.stringValue = item.modified.map { Self.modified.string(from: $0) } ?? ""
+                location.stringValue = Locations.displayPath(item.url.deletingLastPathComponent())
+                location.lineBreakMode = .byTruncatingMiddle
+                addSubview(date)
+                addSubview(location)
+            }
+        }
+        needsLayout = true
+        needsDisplay = true
+        return icon.frame.size
+    }
+
+    override func layout() {
+        super.layout()
+        let width = bounds.width
+        switch mode {
+        case .icons, .details:
+            if preset == .small {
+                name.frame = NSRect(x: 42, y: 11, width: max(0, width - 47), height: 18)
+            } else {
+                var image = preset.iconFrame
+                image.size.width = min(image.width, width)
+                image.origin.x = (width - image.width) / 2
+                icon.frame = image
+                name.frame = NSRect(x: 4, y: 4, width: max(0, width - 8), height: 34)
+            }
+        case .list:
+            name.frame = NSRect(x: 26, y: 3, width: max(0, width - 31), height: 18)
+        case .tiles:
+            let textWidth = max(0, width - 72)
+            name.frame = NSRect(x: 64, y: 42, width: textWidth, height: 18)
+            kind.frame = NSRect(x: 64, y: 24, width: textWidth, height: 17)
+            size.frame = NSRect(x: 64, y: 7, width: textWidth, height: 17)
+            size.alignment = .left
+        case .content:
+            let wide = width >= 480
+            let textWidth = max(0, width - (wide ? 288 : 76))
+            name.frame = NSRect(x: 66, y: 43, width: textWidth, height: 19)
+            kind.frame = NSRect(x: 66, y: 24, width: textWidth, height: 17)
+            location.frame = NSRect(x: 66, y: 7, width: textWidth, height: 17)
+            location.isHidden = !wide
+            size.alignment = wide ? .right : .left
+            date.alignment = .right
+            date.isHidden = width < 330
+            if wide {
+                size.frame = NSRect(x: width - 214, y: 16, width: 200, height: 17)
+                date.frame = NSRect(x: width - 214, y: 37, width: 200, height: 17)
+            } else {
+                size.frame = NSRect(x: 66, y: 7, width: date.isHidden ? textWidth : 82, height: 17)
+                date.frame = NSRect(x: 154, y: 7, width: max(0, width - 164), height: 17)
+            }
+        }
+    }
+
     override func mouseEntered(with event: NSEvent) { hovering = true }
     override func mouseExited(with event: NSEvent) { hovering = false }
     override func draw(_ dirtyRect: NSRect) {
+        if mode == .content {
+            Palette.line.setFill()
+            NSRect(x: 8, y: 0, width: max(0, bounds.width - 16), height: 1).fill()
+        }
         guard selected || hovering else { return }
-        (selected ? Palette.selection : Palette.hover).setFill()
-        NSBezierPath(roundedRect: bounds, xRadius: 5, yRadius: 5).fill()
+        let glass = ExplorerTheme.isGlass
+        let selection = glass ? NSColor.controlAccentColor.withAlphaComponent(0.19) : Palette.selection
+        (selected ? selection : Palette.hover).setFill()
+        let radius: CGFloat = glass ? 8 : 4
+        NSBezierPath(roundedRect: bounds, xRadius: radius, yRadius: radius).fill()
     }
 }

@@ -5,6 +5,7 @@ import AppKit
 struct SavedWindow: Codable {
     struct Tab: Codable {
         let visit: Visit
+        let mode: FileViewMode?
         let grid: Bool
         let iconSize: Int
         let preferences: FolderViewSettings?
@@ -13,6 +14,7 @@ struct SavedWindow: Codable {
             var current = tab.current
             current.selection = Array(current.selection.prefix(100))
             visit = current
+            mode = tab.viewMode
             grid = tab.grid
             iconSize = tab.iconSize
             preferences = tab.folderViews[FolderViewSettings.key(for: current)]
@@ -23,6 +25,7 @@ struct SavedWindow: Codable {
             guard location.isFileURL || location == Locations.home || location == Locations.computer ||
                     location.archive != nil else { return ExplorerTab(Locations.home) }
             let tab = ExplorerTab(location, grid: grid)
+            tab.viewMode = mode
             tab.current = visit
             if [32, 48, 74, 128].contains(iconSize) { tab.iconSize = iconSize }
             if let preferences { tab.folderViews[FolderViewSettings.key(for: visit)] = preferences }

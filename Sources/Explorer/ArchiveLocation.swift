@@ -51,12 +51,13 @@ struct ArchiveLocation: Equatable, Sendable {
         let prefix = path.isEmpty ? "" : path + "/"
         guard let filter = SearchFilter(query), filter.field != .content else { return [] }
         let match = filter.name
-        return index.members.lazy.filter { entry in
+        let matches = index.members.lazy.filter { entry in
             guard entry.path.hasPrefix(prefix), match.evaluate(with: entry.name) else { return false }
             return hidden || !entry.path.dropFirst(prefix.count).split(separator: "/").contains {
                 $0.hasPrefix(".") || $0 == "__MACOSX"
             }
-        }.prefix(limit).map(item)
+        }.map(item).filter(filter.acceptsAttributes)
+        return Array(matches.prefix(limit))
     }
 
     static func resolve(_ path: String) -> URL? {

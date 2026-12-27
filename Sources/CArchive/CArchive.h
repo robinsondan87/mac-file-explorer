@@ -1,6 +1,7 @@
 #pragma once
 #include <stdint.h>
 #include <sys/types.h>
+#include <zlib.h>
 
 // The macOS SDK links libarchive but does not ship its headers.
 // Only the read API is exposed. File creation is handled separately in Swift.
@@ -13,12 +14,19 @@ int archive_read_support_filter_bzip2(struct archive *);
 int archive_read_support_filter_xz(struct archive *);
 int archive_read_support_format_zip(struct archive *);
 int archive_read_support_format_7zip(struct archive *);
+int archive_read_support_format_rar(struct archive *);
+int archive_read_support_format_rar5(struct archive *);
 int archive_read_support_format_tar(struct archive *);
 int archive_read_open_fd(struct archive *, int, size_t);
 int archive_read_next_header(struct archive *, struct archive_entry **);
 ssize_t archive_read_data(struct archive *, void *, size_t);
 int archive_read_free(struct archive *);
 const char *archive_error_string(struct archive *);
+int archive_format(struct archive *);
+int64_t archive_read_header_position(struct archive *);
+int64_t archive_filter_bytes(struct archive *, int);
+#define ARCHIVE_FORMAT_RAR  0xD0000
+#define ARCHIVE_FORMAT_RAR_V5 0x100000
 
 const char *archive_entry_pathname_utf8(struct archive_entry *);
 const char *archive_entry_pathname(struct archive_entry *);

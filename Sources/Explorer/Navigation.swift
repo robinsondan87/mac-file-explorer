@@ -2,13 +2,13 @@ import Foundation
 
 enum Locations {
     static let home = URL(string: "explorer://home")!
+    static let trash = URL(string: "explorer://trash")!
+    static let network = URL(string: "explorer://network")!
     static let computer = URL(string: "explorer://computer")!
     static let user = FileManager.default.homeDirectoryForCurrentUser
     static let root = URL(fileURLWithPath: "/", isDirectory: true)
     static var volumes: [URL] {
-        let disks = FileManager.default.mountedVolumeURLs(includingResourceValuesForKeys: nil,
-                                                          options: [.skipHiddenVolumes]) ?? []
-        return [root] + disks.filter { $0.path.hasPrefix("/Volumes/") }
+        [root] + DriveList.snapshot().map(\.root)
     }
     static let cloud: URL? = {
         let drive = user.appendingPathComponent("Library/Mobile Documents/com~apple~CloudDocs", isDirectory: true)
@@ -80,6 +80,7 @@ final class ExplorerTab {
     private(set) var back: [Visit] = []
     private(set) var forward: [Visit] = []
     var folderViews = [String: FolderViewSettings]()
+    var viewMode: FileViewMode?
     var grid: Bool
     var iconSize: Int = {
         let size = UserDefaults.standard.integer(forKey: "iconSize")
@@ -121,7 +122,23 @@ final class FolderObserver {
     func watch(_ url: URL?, onChange: @escaping () -> Void) {
         stop()
         guard let url else { return }
-        let fd = open(url.path, O_EVTONLY | O_CLOEXEC)
+        if url.onExternalVolume {
+            // A disconnected NAS can block open(2) for minutes. Keep the
+            // browser responsive and ignore a late watch after navigation.
+            let token = UUID()
+            request = token
+            DispatchQueue.global(qos: .utility).async { [weak self] in
+                let fd = open(url.path, O_EVTONLY | O_CLOEXEC)
+                guard fd >= 0 else { return }
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, request == token else { close(fd); return }
+                    install(fd, onChange: onChange)
+                }
+            }
+        } else { install(open(url.path, O_EVTONLY | O_CLOEXEC), onChange: onChange) }
+    }
+    private var request: UUID?
+    private func install(_ fd: Int32, onChange: @escaping () -> Void) {
         guard fd >= 0 else { return }
         let source = DispatchSource.makeFileSystemObjectSource(fileDescriptor: fd,
             eventMask: [.write, .delete, .rename, .revoke, .attrib], queue: .main)
@@ -138,6 +155,7 @@ final class FolderObserver {
     }
 
     func stop() {
+        request = nil
         source?.cancel()
         source = nil
         pending?.cancel()

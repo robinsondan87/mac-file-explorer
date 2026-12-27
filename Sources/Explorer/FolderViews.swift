@@ -1,5 +1,9 @@
 import AppKit
 
+enum FileViewMode: String, Codable, CaseIterable {
+    case details, icons, list, tiles, content
+}
+
 struct FolderViewSettings: Codable, Equatable {
     var grid = false
     var iconSize = 74
@@ -8,6 +12,9 @@ struct FolderViewSettings: Codable, Equatable {
     var ascending = true
     var grouping = FileGrouping.none
     var columns = ColumnPreferences()
+    // Version 1.3 stored a details/icons flag only, including in saved tabs.
+    var mode: FileViewMode?
+    var resolvedMode: FileViewMode { mode ?? (grid ? .icons : .details) }
 
     static func key(for visit: Visit) -> String {
         let route = visit.folder.isFileURL ? visit.folder.standardizedFileURL.path : visit.folder.absoluteString

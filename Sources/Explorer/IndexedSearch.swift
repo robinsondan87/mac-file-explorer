@@ -46,7 +46,7 @@ enum IndexedSearch {
                     return !seen.contains(url.path) && filter.containsText(url)
                 }
                 return filter.name.evaluate(with: url.lastPathComponent) && !seen.contains(url.path)
-            }, progress: { progress(indexed + $0) }, cancelled: cancelled)
+            }, accepting: filter.acceptsAttributes, progress: { progress(indexed + $0) }, cancelled: cancelled)
         return indexed + more
     }
 
@@ -89,14 +89,17 @@ enum IndexedSearch {
 }
 
 struct SearchFilter {
-    enum Field: String { case name, content, ext }
+    enum Field: String { case name, content }
+    private let attributes: SearchAttributes
     let field: Field?
     let term: String
     let name: NSPredicate
     let predicate: NSPredicate
 
     init?(_ query: String) {
-        var text = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let attributes = SearchAttributes(query) else { return nil }
+        self.attributes = attributes
+        var text = attributes.text
         var key: Field?
         if let colon = text.firstIndex(of: ":"), let prefix = Field(rawValue: text[..<colon].lowercased()) {
             key = prefix
@@ -104,12 +107,6 @@ struct SearchFilter {
         }
         if text.count >= 2 && text.hasPrefix("\"") && text.hasSuffix("\"") {
             text = String(text.dropFirst().dropLast())
-        }
-        if key == .ext {
-            if text.hasPrefix("*.") { text.removeFirst() }
-            if text.hasPrefix(".") { text.removeFirst() }
-            guard !text.isEmpty else { return nil }
-            text = "*." + text
         }
         guard !text.isEmpty else { return nil }
         let glob = text.contains("*") || text.contains("?")
@@ -128,14 +125,19 @@ struct SearchFilter {
             byName = NSPredicate(format: "%K CONTAINS[cd] %@", NSMetadataItemFSNameKey, text)
         }
         let byContent = NSPredicate(format: "%K CONTAINS[cd] %@", NSMetadataItemTextContentKey, text)
+        let match: NSPredicate
         switch field {
-        case .content: predicate = byContent
-        case .name, .ext: predicate = byName
-        case nil: predicate = NSCompoundPredicate(orPredicateWithSubpredicates: [byName, byContent])
+        case .content: match = byContent
+        case .name: match = byName
+        case nil: match = NSCompoundPredicate(orPredicateWithSubpredicates: [byName, byContent])
         }
+        predicate = attributes.indexPredicate(matching: match, allNames: text == "*")
     }
 
+    func acceptsAttributes(_ item: FileItem) -> Bool { attributes.matches(item) }
+
     func acceptsIndexHit(_ item: FileItem, metadata: NSMetadataItem) -> Bool {
+        guard acceptsAttributes(item) else { return false }
         if field != .content, name.evaluate(with: item.name) { return true }
         guard field == nil || field == .content, !item.isFolder, !item.isLink else { return false }
         if let indexed = metadata.value(forAttribute: NSMetadataItemContentModificationDateKey) as? Date,

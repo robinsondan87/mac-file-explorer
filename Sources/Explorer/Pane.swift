@@ -23,6 +23,7 @@ final class ExplorerPane: Panel {
 
     override init(frame: NSRect) {
         super.init(frame: frame)
+        registerForDraggedTypes([.explorerTab])
         fill = Palette.surface
         message.alignment = .center
         message.cell?.wraps = true
@@ -98,7 +99,8 @@ final class PaneHeader: Panel {
         up.isEnabled = pane.visit.searching || Locations.parent(url) != nil
         let selection = pane.browser.selected
         let canSend = !pane.visit.overview && !selection.isEmpty && !busy &&
-            other.visit.folder.isFileURL && !other.visit.searching && other.loadError == nil
+            other.visit.folder.isFileURL && !other.visit.searching && other.loadError == nil &&
+            !(other.loading && other.visit.folder.onExternalVolume)
         copyAcross.isEnabled = canSend
         moveAcross.isEnabled = canSend && !pane.visit.inArchive && selection.contains {
             $0.url.deletingLastPathComponent().path != other.visit.folder.path

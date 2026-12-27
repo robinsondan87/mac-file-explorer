@@ -85,6 +85,21 @@ final class Overview: Panel {
         let volumes = Locations.volumes.map { disk -> LocationCard in
             let button = card(disk)
             button.title = Locations.title(disk) + "  (" + disk.path + ")"
+            if disk.onExternalVolume {
+                button.detail = disk.path
+                DispatchQueue.global(qos: .utility).async { [weak button] in
+                    guard let fs = try? FileManager.default.attributesOfFileSystem(forPath: disk.path),
+                          let total = fs[.systemSize] as? Int64, let free = fs[.systemFreeSize] as? Int64, total > 0 else { return }
+                    DispatchQueue.main.async { [weak button] in
+                        guard let button else { return }
+                        button.capacity = max(0, min(1, 1 - Double(free)/Double(total)))
+                        button.detail = ByteCountFormatter.string(fromByteCount: free, countStyle: .file)
+                            + " free of " + ByteCountFormatter.string(fromByteCount: total, countStyle: .file)
+                        button.needsDisplay = true
+                    }
+                }
+                return button
+            }
             button.image = NSWorkspace.shared.icon(forFile: disk.path)
             if let fs = try? FileManager.default.attributesOfFileSystem(forPath: disk.path),
                let total = fs[.systemSize] as? Int64, let free = fs[.systemFreeSize] as? Int64, total > 0 {

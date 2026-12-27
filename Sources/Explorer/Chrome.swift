@@ -1,6 +1,36 @@
 import AppKit
 
-private final class TabButton: ToolButton {
+private final class TabButton: ToolButton, NSDraggingSource, ExplorerTabSource {
+    weak var origin: ExplorerController?
+    var draggedTab: ExplorerTab?
+    var position = 0
+    private var start: NSPoint?
+
+    override func mouseDown(with event: NSEvent) { start = event.locationInWindow }
+    override func mouseUp(with event: NSEvent) {
+        defer { start = nil }
+        if start != nil, bounds.contains(convert(event.locationInWindow, from: nil)) { handler?() }
+    }
+    override func mouseDragged(with event: NSEvent) {
+        guard let start, let owner = window?.windowController as? ExplorerController, !owner.busy,
+              hypot(start.x-event.locationInWindow.x, start.y-event.locationInWindow.y) > 4 else { return }
+        self.start = nil
+        origin = owner
+        let paste = NSPasteboardItem()
+        paste.setString("tab", forType: .explorerTab)
+        let drag = NSDraggingItem(pasteboardWriter: paste)
+        let picture = NSImage(size: bounds.size, flipped: true) { [self] area in
+            Palette.chrome.setFill()
+            NSBezierPath(roundedRect: area, xRadius: 8, yRadius: 8).fill()
+            draw(area)
+            return true
+        }
+        drag.setDraggingFrame(bounds, contents: picture)
+        beginDraggingSession(with: [drag], event: event, source: self)
+    }
+    func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation {
+        context == .withinApplication ? .move : []
+    }
     var onClose: (() -> Void)?
     override func otherMouseDown(with event: NSEvent) {
         if event.buttonNumber == 2 { onClose?() }
@@ -27,6 +57,37 @@ private final class TabButton: ToolButton {
 }
 
 final class TabStrip: Panel {
+    private let marker = Panel()
+    private var insertion = 0
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        registerForDraggedTypes([.explorerTab])
+        NotificationCenter.default.addObserver(self, selector: #selector(rebuild), name: Shortcuts.didChange, object: nil)
+    }
+    required init?(coder: NSCoder) { fatalError() }
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation { draggingUpdated(sender) }
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+        guard let drag = sender.draggingSource as? ExplorerTabSource, drag.origin?.busy == false,
+              (window?.windowController as? ExplorerController)?.busy == false else { return [] }
+        let x = convert(sender.draggingLocation, from: nil).x
+        let buttons = subviews.compactMap { $0 as? TabButton }
+        guard let last = buttons.last else { return [] }
+        let next = buttons.first { x < $0.frame.midX }
+        insertion = next?.position ?? last.position + 1
+        if marker.superview == nil { addSubview(marker) }
+        marker.fill = Palette.accent
+        marker.frame = NSRect(x: (next?.frame.minX ?? last.frame.maxX)-1, y: 7, width: 3, height: 32)
+        return .move
+    }
+    override func draggingExited(_ sender: NSDraggingInfo?) { marker.removeFromSuperview() }
+    override func draggingEnded(_ sender: NSDraggingInfo) { marker.removeFromSuperview() }
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        defer { marker.removeFromSuperview() }
+        guard let drag = sender.draggingSource as? ExplorerTabSource,
+              let source = drag.origin, let moving = drag.draggedTab,
+              let owner = window?.windowController as? ExplorerController else { return false }
+        return owner.moveTab(moving, from: source, to: owner.pane, before: insertion)
+    }
     var choose: ((Int) -> Void)?
     var close: ((Int) -> Void)?
     var add: (() -> Void)?
@@ -43,7 +104,7 @@ final class TabStrip: Panel {
         super.layout()
         if oldWidth != bounds.width { rebuild() }
     }
-    func rebuild() {
+    @objc func rebuild() {
         oldWidth = bounds.width
         subviews.forEach { $0.removeFromSuperview() }
         guard bounds.width > 0, !tabs.isEmpty else { return }
@@ -55,6 +116,8 @@ final class TabStrip: Panel {
         for i in start..<(start+count) {
             let visit = tabs[i].current
             let button = TabButton(visit.title, tip: Locations.displayPath(visit.folder)) { [weak self] in self?.choose?(i) }
+            button.position = i
+            button.draggedTab = tabs[i]
             button.image = visit.searching ? Icons.symbol("magnifyingglass", color: Palette.accent, size: 15)
                 : Icons.image(visit.folder, size: 18)
             button.active = index == i
@@ -63,18 +126,24 @@ final class TabStrip: Panel {
                 selectedGlass.position(in: self, regions: [button.frame], radius: 16.5)
             }
             button.onClose = { [weak self] in self?.close?(i) }
-            button.menu = NSMenu([
+            button.menu = Shortcuts.updateMenu(NSMenu([
                 ActionItem("Duplicate tab", icon: "plus.square.on.square") { [weak self] in self?.duplicate?(i) },
                 ActionItem("Close tab", icon: "xmark") { [weak self] in self?.close?(i) }
-            ])
+            ]))
+            if let owner = window?.windowController as? ExplorerController, owner.ui.split {
+                let tab = tabs[i]
+                button.menu?.insertItem(ActionItem("Move tab to other pane", icon: "rectangle.split.2x1") { [weak owner] in
+                    owner?.transferTabToOtherPane(tab)
+                }, at: 1)
+            }
             addSubview(button)
-            let close = ToolButton("", tip: "Close tab  ⌘W") { [weak self] in self?.close?(i) }
+            let close = ToolButton("", tip: Shortcuts.tip("Close tab", .closeTab)) { [weak self] in self?.close?(i) }
             close.image = Icons.symbol("xmark", color: Palette.muted, size: 10)
             close.frame = NSRect(x: x+width-30, y: 12, width: 22, height: 22)
             addSubview(close)
             x += width
         }
-        let plus = ToolButton("", tip: "New tab  ⌘T") { [weak self] in self?.add?() }
+        let plus = ToolButton("", tip: Shortcuts.tip("New tab", .newTab)) { [weak self] in self?.add?() }
         plus.image = Icons.symbol("plus", color: .labelColor, size: 14)
         plus.frame = NSRect(x: x+4, y: 9, width: 30, height: 28)
         addSubview(plus)
@@ -128,7 +197,7 @@ final class AddressBar: Panel, NSTextFieldDelegate {
         editor.setAccessibilityLabel("Address")
         editor.toolTip = "Tab to complete a path • Shift-Tab to cycle backwards"
         addSubview(editor)
-        toolTip = "Edit address  ⌘L"
+        toolTip = Shortcuts.tip("Edit address", .address)
     }
     required init?(coder: NSCoder) { fatalError() }
     override func layout() {
@@ -336,10 +405,10 @@ final class AddressBar: Panel, NSTextFieldDelegate {
 final class NavigationBar: Panel {
     let address = AddressBar()
     let search = NSSearchField()
-    let back = ToolButton("", tip: "Back  ⌥←")
-    let next = ToolButton("", tip: "Forward  ⌥→")
-    let up = ToolButton("", tip: "Up one level  ⌥↑")
-    let refresh = ToolButton("", tip: "Refresh  F5")
+    let back = ToolButton("", tip: "Back")
+    let next = ToolButton("", tip: "Forward")
+    let up = ToolButton("", tip: "Up one level")
+    let refresh = ToolButton("", tip: "Refresh")
     let searchPanel = Panel(Palette.surface)
     private let glass = GlassBackdrop()
     override init(frame: NSRect) {
@@ -363,7 +432,16 @@ final class NavigationBar: Panel {
         search.font = .systemFont(ofSize: 13)
         search.sendsWholeSearchString = true
         search.setAccessibilityLabel("Search files and contents. Press Return to search subfolders.")
-        search.toolTip = "Search names and indexed contents. Try name:report, ext:pdf or content:invoice.  ⌘F"
+        NotificationCenter.default.addObserver(self, selector: #selector(updateTips), name: Shortcuts.didChange, object: nil)
+        updateTips()
+    }
+    @objc private func updateTips() {
+        back.toolTip = Shortcuts.tip("Back", .back)
+        next.toolTip = Shortcuts.tip("Forward", .forward)
+        up.toolTip = Shortcuts.tip("Up one level", .up)
+        refresh.toolTip = Shortcuts.tip("Refresh", .refresh)
+        address.toolTip = Shortcuts.tip("Edit address", .address)
+        search.toolTip = Shortcuts.tip("Search names and indexed contents. Try name:report, ext:pdf or content:invoice.", .find)
     }
     required init?(coder: NSCoder) { fatalError() }
     func applyTheme() {
@@ -392,18 +470,18 @@ final class CommandBar: Panel {
     let cut = ToolButton("", icon: "scissors", tip: "Cut  ⌘X")
     let copy = ToolButton("", icon: "square.on.square", tip: "Copy  ⌘C")
     let paste = ToolButton("", icon: "doc.on.clipboard", tip: "Paste  ⌘V")
-    let rename = ToolButton("", icon: "character.cursor.ibeam", tip: "Rename  F2")
+    let rename = ToolButton("", icon: "character.cursor.ibeam", tip: "Rename")
     let share = ToolButton("", icon: "square.and.arrow.up", tip: "Share")
-    let trash = ToolButton("", icon: "trash", tip: "Move to Trash  Delete")
+    let trash = ToolButton("", icon: "trash", tip: "Move to Trash")
     let sort = ToolButton("Sort", icon: "arrow.up.arrow.down", menu: true)
     let view = ToolButton("View", icon: "list.bullet", menu: true)
     let more = ToolButton("", tip: "More options")
-    let split = ToolButton("Split", icon: "rectangle.split.2x1", tip: "Toggle dual panes  ⇧⌘S")
+    let split = ToolButton("Split", icon: "rectangle.split.2x1", tip: "Toggle dual panes")
     let extract = ToolButton("Extract", icon: "doc.zipper", tip: "Extract archive", menu: true)
     let undo = ToolButton("", icon: "arrow.uturn.backward", tip: "Undo  ⌘Z", size: 14)
     let redo = ToolButton("", icon: "arrow.uturn.forward", tip: "Redo  ⇧⌘Z", size: 14)
     var showsExtraction = false { didSet { needsLayout = true } }
-    let preview = ToolButton("Preview", icon: "sidebar.right", tip: "Preview pane  ⌥P")
+    let preview = ToolButton("Preview", icon: "sidebar.right", tip: "Preview pane")
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -432,6 +510,14 @@ final class CommandBar: Panel {
         place(more, 34)
         [undo, redo, extract, split, preview].forEach(addSubview)
         extract.isHidden = true
+        NotificationCenter.default.addObserver(self, selector: #selector(updateTips), name: Shortcuts.didChange, object: nil)
+        updateTips()
+    }
+    @objc private func updateTips() {
+        rename.toolTip = Shortcuts.tip("Rename", .rename)
+        trash.toolTip = Shortcuts.tip("Move to Trash", .trash)
+        split.toolTip = Shortcuts.tip("Toggle dual panes", .split)
+        preview.toolTip = Shortcuts.tip("Preview pane", .preview)
     }
     required init?(coder: NSCoder) { fatalError() }
     override func layout() {

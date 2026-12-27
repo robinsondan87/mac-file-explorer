@@ -99,11 +99,11 @@ extension ExplorerController {
         } catch { alert("Couldn’t save “" + name + "”", error.localizedDescription) }
     }
 
-    func compressSelection() {
+    func compressSelection(_ format: ArchiveFormat = .zip) {
         let urls = selected.map(\.url)
         guard writableLocation, let first = urls.first, urls.allSatisfy(\.isFileURL) else { return }
         performBatch("Compressing", inputs: [first], title: "Compress") { _, _ in
-            let result = try Files.compress(urls)
+            let result = try ArchiveCreator.create(urls, format: format)
             return (result, .created(result))
         }
     }
@@ -175,10 +175,9 @@ extension ExplorerController {
     private func replay(_ direction: FileHistory.Direction) {
         guard !busy, let batch = history.next(direction) else { return }
         let verb = direction == .undo ? "Undoing" : "Redoing"
+        var blocked: UUID?
         performBatch(verb, inputs: batch.points.map(\.current), title: batch.title, replay: direction) { index, _ in
-            let point = batch.points[index]
-            let result = try point.restore()
-            return (result, point.inverse(at: result))
+            try batch.restore(at: index, blocked: &blocked)
         }
     }
 

@@ -7,6 +7,7 @@ final class ExplorerApp: NSObject, NSApplicationDelegate {
     private var current: ExplorerController? { NSApp.mainWindow?.windowController as? ExplorerController ?? windows.last }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        TrashStore.start()
         launcher.showExplorer = { [weak self] in self?.reveal() }
         launcher.setup()
         configureMenu()
@@ -36,7 +37,11 @@ final class ExplorerApp: NSObject, NSApplicationDelegate {
         SessionStore.save(ordered.map(SavedWindow.init))
         return .terminateNow
     }
-    func applicationWillTerminate(_ notification: Notification) { launcher.stop() }
+    func applicationWillTerminate(_ notification: Notification) {
+        windows.forEach { $0.connection?.cancel() }
+        TrashStore.shared.flush()
+        launcher.stop()
+    }
     func application(_ application: NSApplication, open urls: [URL]) {
         for url in urls where url.isFileURL {
             if let window = current { window.newTab(url); window.showWindow(nil) }
@@ -82,7 +87,11 @@ final class ExplorerApp: NSObject, NSApplicationDelegate {
         restore.state = SessionStore.isEnabled() ? .on : .off
         _ = submenu("File Explorer", [
             ActionItem("About File Explorer") { NSApp.orderFrontStandardAboutPanel(nil) },
-            .separator(), restore
+            .separator(),
+            ActionItem("Keyboard Shortcuts…", key: ",") { [weak self] in
+                if let self { Shortcuts.edit(launcher: self.launcher) }
+            },
+            restore
         ] + launcher.commands() + [
             .separator(),
             ActionItem("Hide File Explorer", key: "h") { NSApp.hide(nil) },
@@ -101,6 +110,8 @@ final class ExplorerApp: NSObject, NSApplicationDelegate {
             command("New Text Document…") { $0.editName(nil, folder: false) },
             .separator(),
             command("Extract All…") { $0.chooseExtractionFolder(all: true) },
+            command("Map Network Drive…") { $0.showNetwork() },
+            command("Compare Folders…") { $0.compareFolders() },
             command("Copy to Other Pane") { $0.sendAcross(move: false) },
             command("Move to Other Pane") { $0.sendAcross(move: true) },
             command("Rename") { $0.rename() },
@@ -126,7 +137,10 @@ final class ExplorerApp: NSObject, NSApplicationDelegate {
         _ = submenu("View", [
             ExplorerTheme.menuItem(), .separator(),
             command("Large Icons", "1") { $0.displayGrid(true) },
+            command("List") { $0.displayMode(.list) },
             command("Details", "2") { $0.displayGrid(false) },
+            command("Tiles") { $0.displayMode(.tiles) },
+            command("Content") { $0.displayMode(.content) },
             command("Toggle Dual Panes", "s", [.command, .shift]) { $0.toggleSplit() },
             command("Switch Pane") { $0.activate($0.ui.other) },
             command("Toggle Preview Pane", "p", .option) { $0.togglePreview() },
@@ -141,6 +155,8 @@ final class ExplorerApp: NSObject, NSApplicationDelegate {
             .separator(),
             command("Home") { $0.navigate(Locations.home) },
             command("This Mac") { $0.navigate(Locations.computer) },
+            command("Network…") { $0.showNetwork() },
+            command("Trash") { $0.showTrash() },
             command("User Folder", "h", [.command, .shift]) { $0.navigate(Locations.user) },
             command("Downloads", "l", [.command, .option]) { $0.navigate(Locations.user.appendingPathComponent("Downloads", isDirectory: true)) }
         ])
@@ -151,6 +167,7 @@ final class ExplorerApp: NSObject, NSApplicationDelegate {
             command("Previous Tab", "\t", [.control,.shift]) { $0.chooseTab(($0.index+$0.tabs.count-1)%$0.tabs.count) }
         ])
         NSApp.mainMenu = menu
+        Shortcuts.updateMenu(menu)
     }
 }
 

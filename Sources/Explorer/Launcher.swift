@@ -22,9 +22,29 @@ import ExplorerHotKey
     private let option = NSMenuItem()
     private let background = NSMenuItem()
     var showExplorer: (() -> Void)?
-    var code = GlobalShortcut.defaultCode
-    var modifiers = GlobalShortcut.defaultModifiers
-    var title = "⌥⌘E"
+    private var binding = Shortcuts.settings.launcher
+    private var code: UInt32 { binding.carbonCode }
+    private var modifiers: UInt32 { binding.carbonModifiers }
+    private var title: String { binding.display }
+
+    /// Reserve the new chord before releasing the old one. If the launcher
+    /// is disabled, keep it disabled and register only when explicitly enabled.
+    func changeShortcut(_ next: ShortcutBinding) throws {
+        guard next != binding else { return }
+        var replacement: GlobalShortcut?
+        if enabled {
+            replacement = GlobalShortcut(code: next.carbonCode, modifiers: next.carbonModifiers) { [weak self] in
+                self?.showExplorer?()
+            }
+            if replacement == nil {
+                throw ShortcutProblem(next.display + " is unavailable on this Mac. Choose another global shortcut.")
+            }
+        }
+        retry?.cancel()
+        binding = next
+        key = replacement
+        updateMenu()
+    }
 
     func setup() {
         if let id = Bundle.main.bundleIdentifier {

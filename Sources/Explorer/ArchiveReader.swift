@@ -44,7 +44,7 @@ final class ArchiveReader: Sendable {
 
     static func supports(_ url: URL) -> Bool {
         let name = url.lastPathComponent.lowercased()
-        return [".zip", ".7z", ".tar", ".tar.gz", ".tgz", ".tar.xz", ".txz",
+        return [".zip", ".7z", ".rar", ".tar", ".tar.gz", ".tgz", ".tar.xz", ".txz",
                 ".tar.bz2", ".tbz", ".tbz2"].contains { name.hasSuffix($0) }
     }
 
@@ -68,7 +68,7 @@ final class ArchiveReader: Sendable {
                 try add(ArchiveMember(path: parent, isFolder: true, size: nil, modified: nil))
             }
         }
-        snapshot = try Self.scan(source) { _, member in
+        snapshot = try Self.scan(source) { _, _, member in
             try add(member)
             return true
         }
@@ -139,14 +139,14 @@ final class ArchiveReader: Sendable {
         if let free = try? manager.attributesOfFileSystem(forPath: staging.path)[.systemFreeSize] as? Int64,
            needed > free { throw ArchiveProblem("There isn’t enough free space for these items.") }
 
-        _ = try Self.scan(source, expecting: snapshot) { reader, member in
+        _ = try Self.scan(source, expecting: snapshot) { reader, archiveFD, member in
             guard !member.isFolder, let path = files.removeValue(forKey: member.path) else { return !files.isEmpty }
             guard entries[member.path] == member else { throw ArchiveProblem.changed }
             let fd = openat(base, path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW_ANY | O_CLOEXEC, 0o600)
             guard fd >= 0 else { throw systemError() }
             let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
             try snapshot.mark(fd)
-            try Self.write(reader, member, to: handle)
+            try Self.write(reader, member, from: archiveFD, to: handle)
             try handle.close()
             // A preview near the beginning of a compressed tar should not
             // require decoding the rest of the archive a second time.
@@ -169,7 +169,10 @@ final class ArchiveReader: Sendable {
         return published
     }
 
-    private static func write(_ reader: OpaquePointer, _ member: ArchiveMember, to handle: FileHandle) throws {
+    private static func write(_ reader: OpaquePointer, _ member: ArchiveMember, from fd: Int32,
+                              to handle: FileHandle) throws {
+        let expected = try RARChecksum.expected(reader, fd: fd)
+        var checksum: uLong = 0
         var remaining = member.size ?? 0
         var buffer = Data(count: 64 * 1024)
         while true {
@@ -177,10 +180,18 @@ final class ArchiveReader: Sendable {
             guard count >= 0 else { throw readError(reader) }
             if count == 0 { break }
             guard count <= remaining else { throw ArchiveProblem.tooLarge }
+            if expected != nil {
+                checksum = buffer.withUnsafeBytes { bytes in
+                    crc32(checksum, bytes.bindMemory(to: UInt8.self).baseAddress, UInt32(count))
+                }
+            }
             try handle.write(contentsOf: buffer.prefix(count))
             remaining -= Int64(count)
         }
         guard remaining == 0 else { throw ArchiveProblem("“\(member.name)” is incomplete.") }
+        if let expected, expected != checksum {
+            throw ArchiveProblem("“\(member.name)” failed its RAR checksum. The archive may be damaged.")
+        }
         if let date = member.modified, let seconds = Int(exactly: date.timeIntervalSince1970) {
             let time = timeval(tv_sec: seconds, tv_usec: 0)
             _ = futimes(handle.fileDescriptor, [time, time])
@@ -188,7 +199,7 @@ final class ArchiveReader: Sendable {
     }
 
     private static func scan(_ source: URL, expecting: Snapshot? = nil,
-                             visit: (OpaquePointer, ArchiveMember) throws -> Bool) throws -> Snapshot {
+                             visit: (OpaquePointer, Int32, ArchiveMember) throws -> Bool) throws -> Snapshot {
         guard source.isFileURL else { throw ArchiveProblem.invalidPath }
         let fd = open(source.path, O_RDONLY | O_NONBLOCK | O_CLOEXEC)
         guard fd >= 0 else { throw systemError() }
@@ -205,6 +216,8 @@ final class ArchiveReader: Sendable {
               archive_read_support_filter_xz(reader) == 0,
               archive_read_support_format_zip(reader) == 0,
               archive_read_support_format_7zip(reader) == 0,
+              archive_read_support_format_rar(reader) == 0,
+              archive_read_support_format_rar5(reader) == 0,
               archive_read_support_format_tar(reader) == 0,
               archive_read_open_fd(reader, fd, 64 * 1024) == 0 else { throw readError(reader) }
 
@@ -240,7 +253,7 @@ final class ArchiveReader: Sendable {
             let modified = archive_entry_mtime_is_set(entry) != 0 && (-62_135_596_800...253_402_300_799).contains(seconds)
                 ? Date(timeIntervalSince1970: TimeInterval(seconds)) : nil
             let item = ArchiveMember(path: path, isFolder: isFolder, size: isFolder ? nil : size, modified: modified)
-            if try !visit(reader, item) { break }
+            if try !visit(reader, fd, item) { break }
         }
         guard try Snapshot(fd) == snapshot else { throw ArchiveProblem.changed }
         return snapshot

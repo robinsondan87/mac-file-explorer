@@ -56,6 +56,7 @@ extension ExplorerController {
 
     func toggleSplit() {
         ui.split.toggle()
+        ui.strip.rebuild()
         if ui.split {
             let other = ui.other
             if !other.hasRendered {
@@ -64,6 +65,7 @@ extension ExplorerController {
                 other.index = 0
                 other.tabs = [ExplorerTab(destination, grid: tab.grid)]
                 other.tab.iconSize = tab.iconSize
+                other.tab.viewMode = tab.viewMode
             }
             ui.layoutSubtreeIfNeeded()
             render(other)
@@ -84,7 +86,8 @@ extension ExplorerController {
     func sendAcross(move: Bool) {
         guard ui.split, !busy, !selected.isEmpty else { return }
         let destination = ui.other.visit
-        guard destination.folder.isFileURL, !destination.searching, ui.other.loadError == nil else { return }
+        guard destination.folder.isFileURL, !destination.searching, ui.other.loadError == nil,
+              !(ui.other.loading && destination.folder.onExternalVolume) else { return }
         if visit.inArchive {
             if !move { extractSelected(to: destination.folder) }
         } else {

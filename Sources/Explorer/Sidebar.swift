@@ -94,6 +94,7 @@ final class Sidebar: NSView, NSOutlineViewDataSource, NSOutlineViewDelegate {
                      NSWorkspace.didRenameVolumeNotification] {
             NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(volumesChanged), name: name, object: nil)
         }
+        NotificationCenter.default.addObserver(self, selector: #selector(volumesChanged), name: NetworkShare.changed, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(pinsChanged), name: Self.pinsChanged, object: nil)
     }
 
@@ -177,9 +178,12 @@ final class Sidebar: NSView, NSOutlineViewDataSource, NSOutlineViewDelegate {
         }
         computer.children = Locations.volumes.map { url in
             computer.children.first { $0.key == url.path } ??
-                Place(url, FileManager.default.displayName(atPath: url.path))
+                Place(url, Locations.title(url))
         }
         places.append(computer)
+        places.append(Place(Locations.network, "Network"))
+        places += NetworkShare.saved().map { Place($0.url, $0.title) }
+        places.append(Place(Locations.trash, "Trash"))
         roots = places
         reloading = true
         tree.reloadData()
@@ -334,10 +338,19 @@ final class Sidebar: NSView, NSOutlineViewDataSource, NSOutlineViewDelegate {
     }
 
     private func menu(for url: URL) -> NSMenu {
+        if url == Locations.trash || url == Locations.network {
+            return NSMenu([ActionItem(url == Locations.trash ? "Open Trash" : "Map Network Drive…") { [weak self] in
+                self?.onNavigate?(url)
+            }])
+        }
         let menu = NSMenu([
             ActionItem("Open", icon: "folder") { [weak self] in self?.onNavigate?(url) },
             ActionItem("Open in new tab", icon: "plus.square.on.square") { [weak self] in self?.onNewTab?(url) }
         ])
+        if let saved = NetworkShare.saved().first(where: { $0.url == url }) {
+            menu.addItem(.separator())
+            menu.addItem(ActionItem("Forget network drive", icon: "minus.circle") { saved.remember(false) })
+        }
         if url.isFileURL {
             menu.addItem(.separator())
             let pin = isPinned(url)

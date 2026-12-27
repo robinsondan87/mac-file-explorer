@@ -65,28 +65,39 @@ struct RestorePoint {
 
     let current: URL
     private let identity: FileIdentity
+    private let parent: FileIdentity
     private let action: Action
+    fileprivate var group: UUID?
 
-    private init?(_ url: URL, action: (stat) -> Action) {
+    private static func parent(of url: URL) -> FileIdentity? {
+        var folder = stat()
+        guard stat(url.deletingLastPathComponent().path, &folder) == 0,
+              folder.st_mode & S_IFMT == S_IFDIR else { return nil }
+        return FileIdentity(folder)
+    }
+
+    private init?(_ url: URL, original: URL, action: (stat) -> Action) {
         var info = stat()
-        guard url.isFileURL, url.path != "/", lstat(url.path, &info) == 0 else { return nil }
+        guard url.isFileURL, url.path != "/", lstat(url.path, &info) == 0,
+              let parent = Self.parent(of: original) else { return nil }
         current = url
+        self.parent = parent
         identity = FileIdentity(info)
         self.action = action(info)
     }
 
     init?(_ from: URL, _ to: URL) {
         guard from.isFileURL, !from.path.utf8.elementsEqual(to.path.utf8) else { return nil }
-        self.init(to) { _ in .move(from) }
+        self.init(to, original: from) { _ in .move(from) }
     }
 
     static func created(_ url: URL) -> RestorePoint? {
-        RestorePoint(url) { .trash(OutputVersion(url, info: $0)) }
+        RestorePoint(url, original: url) { .trash(OutputVersion(url, info: $0)) }
     }
 
     static func trashed(_ from: URL, _ to: URL) -> RestorePoint? {
         guard from.isFileURL else { return nil }
-        return RestorePoint(to) { _ in .putBack(from) }
+        return RestorePoint(to, original: from) { _ in .putBack(from) }
     }
 
     /// The source and destination of the move that was just performed.
@@ -96,35 +107,58 @@ struct RestorePoint {
         return nil
     }
 
-    func restore() throws -> URL {
+    fileprivate func validate() throws {
         var info = stat()
         guard lstat(current.path, &info) == 0, FileIdentity(info) == identity else {
             throw HistoryError("The original item was moved or replaced. Nothing was changed.")
         }
+        let original: URL
         switch action {
-        case .move(let path), .putBack(let path):
-            try Files.moveExclusive(current, to: path)
-            return path
+        case .move(let path), .putBack(let path): original = path
         case .trash(let version):
+            original = current
             guard let version, OutputVersion(current, info: info) == version,
                   lstat(current.path, &info) == 0, FileIdentity(info) == identity else {
                 throw HistoryError("The item changed or could not be verified. It was left in place.")
             }
-            return try Files.trash(current)
+        }
+        guard Self.parent(of: original) == parent else {
+            throw HistoryError("The original folder is missing or changed. Nothing was moved.")
+        }
+    }
+
+    func restore() throws -> URL {
+        try validate()
+        switch action {
+        case .move(let path), .putBack(let path):
+            try Files.moveExclusive(current, to: path)
+            return path
+        case .trash: return try Files.trash(current)
         }
     }
 
     /// Build the opposite action after success, using the actual destination.
     /// macOS can rename items in Trash to avoid collisions.
     func inverse(at result: URL) -> RestorePoint? {
+        var inverse: RestorePoint?
         switch action {
-        case .move: return RestorePoint(current, result)
-        case .putBack: return .created(result)
-        case .trash: return .trashed(current, result)
+        case .move: inverse = RestorePoint(current, result)
+        case .putBack: inverse = .created(result)
+        case .trash: inverse = .trashed(current, result)
         }
+        inverse?.group = group
+        return inverse
     }
 
-    private struct HistoryError: LocalizedError {
+    // A replacement and a cross-volume move each have several dependent
+    // steps. A failed step must never let us trash the only remaining copy.
+    static func link(_ points: inout [RestorePoint], from start: Int) {
+        guard points.count - start > 1 else { return }
+        let id = UUID()
+        for index in start..<points.count { points[index].group = id }
+    }
+
+    fileprivate struct HistoryError: LocalizedError {
         let errorDescription: String?
         init(_ message: String) { errorDescription = message }
     }
@@ -139,6 +173,27 @@ final class FileHistory {
     struct Batch {
         let title: String
         let points: [RestorePoint]
+
+        // Check dependent items before the first write, then recheck each at
+        // use. A merge restores its empty parent before replaying child groups.
+        func restore(at index: Int, blocked: inout UUID?) throws -> (URL, RestorePoint?) {
+            let point = points[index]
+            if let group = point.group, blocked == group {
+                throw RestorePoint.HistoryError("Skipped because a related change failed.")
+            }
+            do {
+                if let group = point.group, index == 0 || points[index - 1].group != group {
+                    for next in points.dropFirst(index + 1).prefix(while: { $0.group == group }) {
+                        try next.validate()
+                    }
+                }
+                let result = try point.restore()
+                return (result, point.inverse(at: result))
+            } catch {
+                blocked = point.group
+                throw error
+            }
+        }
     }
 
     private let capacity: Int

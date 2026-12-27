@@ -73,6 +73,7 @@ enum Files {
     }
 
     static func search(_ folder: URL, hidden: Bool, limit: Int, matching: (URL) -> Bool,
+                       accepting: (FileItem) -> Bool = { _ in true },
                        progress: (([FileItem]) -> Void)?, cancelled: () -> Bool) throws -> [FileItem] {
         // NSDirectoryEnumerator doesn't descend into symlinks. Only resolve
         // the explicitly opened root, and skip unreadable subdirectories.
@@ -95,7 +96,7 @@ enum Files {
             guard matching(child) else { continue }
             let relative = child.pathComponents.suffix(iterator.level).joined(separator: "/")
             let path = folder.appendingPathComponent(relative, isDirectory: child.hasDirectoryPath)
-            if let entry = try? describe(child, as: path) {
+            if let entry = try? describe(child, as: path), accepting(entry) {
                 results.append(entry)
                 if let progress, Date().timeIntervalSince(lastUpdate) > 0.6 {
                     progress(results)
