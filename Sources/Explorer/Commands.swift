@@ -23,8 +23,7 @@ extension ExplorerController {
     }
 
     func rename() {
-        guard selected.count == 1 else { return }
-        editName(selected[0])
+        startRename()
     }
     func togglePreview() {
         guard !visit.overview || ui.inspecting else { return }
@@ -61,7 +60,8 @@ extension ExplorerController {
         ])
     }
     func sortMenu() -> NSMenu {
-        let keys = [("Name","name"), ("Date modified","modified"), ("Type","kind"), ("Size","size")]
+        let keys = [("Name","name"), ("Date modified","modified"), ("Type","kind"), ("Size","size"),
+                    ("Folder path","path"), ("File extension","extension")]
         var items: [NSMenuItem] = keys.map { title, key in
             ActionItem(title, checked: key == browser.sortKey) { self.browser.sort(by: key, ascending: self.browser.ascending) }
         }
@@ -71,6 +71,7 @@ extension ExplorerController {
                 self.browser.sort(by: self.browser.sortKey, ascending: ascending)
             })
         }
+        items += [.separator(), browser.groupMenuItem(enabled: !visit.overview)]
         return NSMenu(items)
     }
     func viewMenu() -> NSMenu {
@@ -88,6 +89,8 @@ extension ExplorerController {
                 UserDefaults.standard.set(self.browser.compact, forKey: "compact")
                 self.displayGrid(false)
             },
+            browser.groupMenuItem(enabled: folder),
+            browser.columnsMenuItem(enabled: folder && !browser.grid),
             ActionItem("Hidden items", key: ".", modifiers: [.command, .shift], checked: hidden) { self.toggleHidden() },
             ExplorerTheme.menuItem(),
             ActionItem("Navigation pane", checked: ui.showSidebar) {
@@ -110,6 +113,7 @@ extension ExplorerController {
             .separator(),
             ActionItem(history.undoTitle, icon: "arrow.uturn.backward", key: "z", enabled: history.canUndo && !busy) { self.undo() },
             ActionItem(history.redoTitle, icon: "arrow.uturn.forward", key: "z", modifiers: [.command, .shift], enabled: history.canRedo && !busy) { self.redo() },
+            ActionItem("Batch rename…", icon: "character.cursor.ibeam", enabled: !busy && !visit.inArchive && !selected.isEmpty) { self.batchRename() },
             ActionItem("Select all", icon: "checkmark.square", key: "a", enabled: !visit.overview) { self.browser.selectAllFiles() },
             ActionItem("Compress to ZIP file", icon: "doc.zipper", enabled: writableLocation && !selected.isEmpty) { self.compressSelection() },
             ActionItem("Copy as path", icon: "link", enabled: !visit.overview && !visit.inArchive) { self.copyPath() },
@@ -127,6 +131,7 @@ extension ExplorerController {
             menu.addItem(.separator())
             menu.addItem(ActionItem("Paste", icon: "doc.on.clipboard", key: "v", enabled: writableLocation && FileClipboard.canPaste) { self.paste() })
             menu.addItem(ActionItem("Refresh", icon: "arrow.clockwise", key: "r") { self.refresh() })
+            menu.addItem(browser.groupMenuItem(enabled: true))
             menu.addItem(ActionItem("Copy folder path", icon: "link") { self.copyPath() })
             let pin = sidebar.isPinned(visit.folder)
             menu.addItem(ActionItem(pin ? "Unpin from Quick access" : "Pin to Quick access", icon: pin ? "pin.slash" : "pin",
@@ -179,7 +184,8 @@ extension ExplorerController {
         menu.addItem(ActionItem("Cut", icon: "scissors", key: "x", enabled: !busy) { self.copy(true) })
         menu.addItem(ActionItem("Copy", icon: "square.on.square", key: "c") { self.copy(false) })
         menu.addItem(ActionItem("Copy as path", icon: "link") { self.copyPath() })
-        menu.addItem(ActionItem("Rename", icon: "character.cursor.ibeam", enabled: one && !busy) { self.rename() })
+        if one { menu.addItem(ActionItem("Rename", icon: "character.cursor.ibeam", enabled: !busy) { self.rename() }) }
+        menu.addItem(ActionItem("Batch rename…", icon: "textformat.123", enabled: !busy) { self.batchRename() })
         menu.addItem(ActionItem("Compress to ZIP file", icon: "doc.zipper", enabled: writableLocation) { self.compressSelection() })
         menu.addItem(ActionItem("Share", icon: "square.and.arrow.up") { self.share() })
         menu.addItem(ActionItem("Move to Trash", icon: "trash", enabled: !busy) { self.trashSelected() })
@@ -197,6 +203,7 @@ extension ExplorerController {
     }
 
     func handleKey(_ event: NSEvent) -> Bool {
+        if renameEditor != nil { return handleRenameKey(event) }
         let flags = event.modifierFlags.intersection([.command, .control, .shift, .option])
         let key = event.charactersIgnoringModifiers?.lowercased() ?? ""
         let editing = window?.firstResponder is NSTextView
@@ -227,6 +234,7 @@ extension ExplorerController {
         }
         if flags == [.control, .shift] || flags == [.command, .shift] {
             switch code {
+            case 15: batchRename()
             case 6: editCommand("y")
             case 1: toggleSplit()
             case 18: displayGrid(true, size: 128)

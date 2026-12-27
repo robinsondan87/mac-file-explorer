@@ -47,6 +47,7 @@ extension ExplorerController {
 
     func activate(_ target: ExplorerPane?) {
         guard let target, ui.split, target !== pane else { return }
+        renameEditor?.cancel()
         ui.rightActive = target === ui.rightPane
         syncChrome()
         focus()
@@ -60,6 +61,7 @@ extension ExplorerController {
             if !other.hasRendered {
                 let destination = selected.count == 1 && selected[0].isFolder ? selected[0].url :
                     (visit.folder.isFileURL ? visit.folder : Locations.user)
+                other.index = 0
                 other.tabs = [ExplorerTab(destination, grid: tab.grid)]
                 other.tab.iconSize = tab.iconSize
             }

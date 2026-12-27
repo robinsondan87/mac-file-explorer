@@ -107,7 +107,7 @@ enum Files {
         return results
     }
 
-    private static func validate(_ name: String) throws {
+    static func validate(_ name: String) throws {
         // A combining mark after "/" can hide the separator from a Swift
         // Character comparison. The filesystem still treats its byte as "/".
         guard !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
@@ -116,15 +116,15 @@ enum Files {
         }
     }
 
-    private static func validateSource(_ url: URL) throws {
-        guard url.isFileURL, url.path.utf8.first == 0x2F, url.path != "/", !url.path.contains("\0"),
+    static func validateSource(_ url: URL) throws {
+        guard url.isFileURL, url.path.utf8.first == 0x2F, url.path != "/", !url.path.utf8.contains(0),
               !["", ".", ".."].contains(url.lastPathComponent) else {
             throw FileProblem("Choose a file or folder inside a drive.")
         }
     }
 
-    private static func validateFolder(_ url: URL) throws {
-        guard url.isFileURL, url.path.utf8.first == 0x2F else {
+    static func validateFolder(_ url: URL) throws {
+        guard url.isFileURL, url.path.utf8.first == 0x2F, !url.path.utf8.contains(0) else {
             throw FileProblem("Choose a folder on a drive.")
         }
     }
@@ -212,7 +212,7 @@ enum Files {
         return destination
     }
 
-    private static func checkDestination(_ folder: URL, outside source: URL) throws {
+    static func checkDestination(_ folder: URL, outside source: URL) throws {
         // Foundation can shorten /private/var to /var. Walk the full physical
         // path so that /private is still checked. Compare identity to also
         // catch symlinks and case differences on case-insensitive volumes.
@@ -230,7 +230,7 @@ enum Files {
         }
     }
 
-    private static func sameItem(_ a: URL, _ b: URL) throws -> Bool {
+    static func sameItem(_ a: URL, _ b: URL) throws -> Bool {
         var left = stat()
         var right = stat()
         guard stat(a.path, &left) == 0, stat(b.path, &right) == 0 else {
@@ -246,6 +246,8 @@ enum Files {
         guard let url = destination as URL? else {
             throw FileProblem("macOS did not report a location in the Trash. Check the Trash before trying again.")
         }
+        NotificationCenter.default.post(name: Notification.Name("Explorer.didTrash"), object: nil,
+                                        userInfo: ["from": source, "to": url])
         return url
     }
 

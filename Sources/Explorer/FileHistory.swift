@@ -2,7 +2,7 @@ import Foundation
 
 /// Files can be replaced at the same path by other apps. Identify the entry
 /// itself, including symbolic links, instead of following its target.
-private struct FileIdentity: Hashable {
+struct FileIdentity: Hashable {
     let device: dev_t
     let inode: ino_t
     let birthSeconds: Int

@@ -2,40 +2,62 @@ import AppKit
 
 @MainActor
 final class ExplorerApp: NSObject, NSApplicationDelegate {
+    let launcher = LauncherControl()
     private var windows: [ExplorerController] = []
     private var current: ExplorerController? { NSApp.mainWindow?.windowController as? ExplorerController ?? windows.last }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        launcher.showExplorer = { [weak self] in self?.reveal() }
+        launcher.setup()
         configureMenu()
-        if windows.isEmpty { newWindow() }
+        if windows.isEmpty {
+            for saved in SessionStore.read() { newWindow(restoring: saved) }
+            if windows.isEmpty { newWindow() }
+        }
         NSApp.activate(ignoringOtherApps: true)
     }
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        if windows.isEmpty { newWindow() }
+        reveal()
         return true
+    }
+    private func reveal() {
+        if windows.isEmpty { newWindow() }
+        NSApp.unhide(nil)
+        NSApp.activate(ignoringOtherApps: true)
+        current?.window?.deminiaturize(nil)
+        current?.window?.makeKeyAndOrderFront(nil)
     }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         if let window = windows.first(where: { $0.busy }) {
             window.alert("File operation in progress", "Wait for the operation to finish before quitting File Explorer.")
             return .terminateCancel
         }
+        let ordered = windows.filter { $0 !== current } + [current].compactMap { $0 }
+        SessionStore.save(ordered.map(SavedWindow.init))
         return .terminateNow
     }
+    func applicationWillTerminate(_ notification: Notification) { launcher.stop() }
     func application(_ application: NSApplication, open urls: [URL]) {
         for url in urls where url.isFileURL {
             if let window = current { window.newTab(url); window.showWindow(nil) }
             else { newWindow(url) }
         }
     }
-    func newWindow(_ url: URL = Locations.home) {
+    func newWindow(_ url: URL = Locations.home, restoring saved: SavedWindow? = nil) {
         let controller = ExplorerController(folder: url)
         controller.didClose = { [weak self, weak controller] in self?.windows.removeAll { $0 === controller } }
-        if let previous = current?.window {
+        if let saved { saved.restore(controller) }
+        else if let previous = current?.window {
             controller.window?.cascadeTopLeft(from: NSPoint(x: previous.frame.minX+24, y: previous.frame.maxY-24))
         }
         windows.append(controller)
         controller.showWindow(nil)
         controller.focus()
+    }
+
+    @objc private func toggleRestore(_ sender: NSMenuItem) {
+        SessionStore.enable(!SessionStore.isEnabled())
+        sender.state = SessionStore.isEnabled() ? .on : .off
     }
 
     private func configureMenu() {
@@ -55,8 +77,13 @@ final class ExplorerApp: NSObject, NSApplicationDelegate {
                 action(current)
             }
         }
+        let restore = NSMenuItem(title: "Reopen Tabs and Panes on Launch", action: #selector(toggleRestore(_:)), keyEquivalent: "")
+        restore.target = self
+        restore.state = SessionStore.isEnabled() ? .on : .off
         _ = submenu("File Explorer", [
             ActionItem("About File Explorer") { NSApp.orderFrontStandardAboutPanel(nil) },
+            .separator(), restore
+        ] + launcher.commands() + [
             .separator(),
             ActionItem("Hide File Explorer", key: "h") { NSApp.hide(nil) },
             ActionItem("Hide Others", key: "h", modifiers: [.command,.option]) { NSApp.hideOtherApplications(nil) },
@@ -76,7 +103,8 @@ final class ExplorerApp: NSObject, NSApplicationDelegate {
             command("Extract All…") { $0.chooseExtractionFolder(all: true) },
             command("Copy to Other Pane") { $0.sendAcross(move: false) },
             command("Move to Other Pane") { $0.sendAcross(move: true) },
-            command("Rename…") { $0.rename() },
+            command("Rename") { $0.rename() },
+            command("Batch Rename…", "r", [.command, .shift]) { $0.batchRename() },
             command("Properties", "i") { $0.properties() },
             command("Move to Trash…", "\u{8}") { $0.trashSelected() },
             .separator(),

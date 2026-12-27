@@ -38,6 +38,8 @@ final class ExplorerController: NSWindowController, NSWindowDelegate, NSSearchFi
     var selected: [FileItem] { visit.overview ? [] : browser.selected }
     var writableLocation: Bool { visit.folder.isFileURL && !visit.searching && !busy && pane.loadError == nil }
     var busy = false
+    var resolveTransferConflict: ((TransferConflict) -> TransferDecision)?
+    var renameEditor: RenameEditor?
     var operationStatus = ""
     let history = FileHistory()
     var hidden = UserDefaults.standard.bool(forKey: "showHidden")
@@ -134,6 +136,7 @@ final class ExplorerController: NSWindowController, NSWindowDelegate, NSSearchFi
         return true
     }
     func windowWillClose(_ notification: Notification) {
+        renameEditor?.cancel()
         ui.panes.forEach { $0.stop() }
         NotificationCenter.default.removeObserver(self)
         NSWorkspace.shared.notificationCenter.removeObserver(self)
@@ -261,15 +264,12 @@ final class ExplorerController: NSWindowController, NSWindowDelegate, NSSearchFi
         let visit = p.visit, browser = p.browser, tab = p.tab
         p.switching = true
         p.hasRendered = true
-        if p === pane { syncChrome() }
+        if p === pane { renameEditor?.cancel(); syncChrome() }
         p.overview.isHidden = !visit.overview
         browser.isHidden = visit.overview
         if p === pane && visit.overview && ui.inspecting { ui.inspecting = false; ui.layoutSubtreeIfNeeded() }
         browser.currentFolder = visit.folder.isFileURL && !visit.searching ? visit.folder : nil
-        browser.iconSize = tab.iconSize
-        browser.grid = tab.grid
-        browser.display([], search: visit.searching, selecting: [])
-        browser.sort(by: tab.sortKey, ascending: tab.ascending)
+        browser.configure(for: visit, tab: tab)
         p.switching = false
         if p === pane { focus() }
         let watched = visit.folder.archive?.source ?? (visit.folder.isFileURL && !visit.searching ? visit.folder : nil)
@@ -405,7 +405,7 @@ final class ExplorerController: NSWindowController, NSWindowDelegate, NSSearchFi
         tools.new.isEnabled = writableLocation
         tools.cut.isEnabled = canAct
         tools.copy.isEnabled = canAct
-        tools.rename.isEnabled = canAct && items.count == 1
+        tools.rename.isEnabled = canAct
         tools.trash.isEnabled = canAct
         tools.share.isEnabled = canAct
         tools.paste.isEnabled = writableLocation && FileClipboard.canPaste

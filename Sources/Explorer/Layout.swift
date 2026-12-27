@@ -169,7 +169,7 @@ final class ExplorerLayout: Panel {
         }
     }
     private let middle = Divider()
-    private var fraction: CGFloat = 0.5
+    var fraction: CGFloat = 0.5 { didSet { needsLayout = true } }
     let inspector = Inspector()
     let status = StatusBar()
     private let divider = Divider()

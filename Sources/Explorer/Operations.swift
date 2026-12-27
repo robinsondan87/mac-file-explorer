@@ -27,7 +27,7 @@ enum FileClipboard {
 }
 
 // Edit commands must remain local to the text field inside a modal alert.
-private final class NameField: NSTextField {
+final class NameField: NSTextField {
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         let flags = event.modifierFlags.intersection([.command, .control, .option, .shift])
         guard let editor = currentEditor() else { return super.performKeyEquivalent(with: event) }
@@ -126,11 +126,47 @@ extension ExplorerController {
 
     func transfer(_ urls: [URL], to folder: URL, move: Bool, pasteboard: Int? = nil) {
         guard !urls.isEmpty, !busy, folder.isFileURL, urls.allSatisfy(\.isFileURL) else { return }
-        performBatch(move ? "Moving" : "Copying", inputs: Files.topLevel(urls), title: move ? "Move" : "Copy",
-                     pasteboard: pasteboard) { _, url in
-            let result = try Files.transfer(url, to: folder, move: move, keepBoth: true)
-            return (result, move ? RestorePoint(url, result) : .created(result))
+        let requests = Files.topLevel(urls).map { TransferRequest(source: $0, folder: folder, move: move) }
+        transfer(requests, title: move ? "Move" : "Copy", pasteboard: pasteboard)
+    }
+
+    func transfer(_ requests: [TransferRequest], title: String, pasteboard: Int? = nil) {
+        guard !busy, !requests.isEmpty else { return }
+        busy = true
+        operationStatus = "Preparing " + title.lowercased() + "…"
+        let visible = visiblePanes.map { ($0.tab, $0.visit.folder) }
+        let progress = TransferPanel(title, owner: self)
+        let job = TransferEngine(control: progress.control, resolve: { conflict in
+            DispatchQueue.main.sync {
+                self.resolveTransferConflict?(conflict) ?? progress.resolve(conflict)
+            }
+        }, progress: { update in
+            DispatchQueue.main.async { progress.update(update) }
+        })
+        updateUI()
+        DispatchQueue.global(qos: .userInitiated).async {
+            let result = job.run(requests)
+            DispatchQueue.main.async {
+                progress.finish()
+                self.busy = false
+                self.history.record(result.changes, title: title)
+                self.updateLocations(result.changes)
+                if let pasteboard { FileClipboard.finishMove(pasteboard, retry: result.retry) }
+                self.reveal(result.outputs, in: visible)
+                if !result.errors.isEmpty {
+                    self.alert("Couldn’t finish the transfer", result.errors.prefix(6).joined(separator: "\n"))
+                }
+            }
         }
+    }
+
+    private func reveal(_ outputs: [URL], in visible: [(ExplorerTab, URL)]) {
+        for (tab, folder) in visible where folder.isFileURL && tab.current.folder == folder && !tab.current.searching {
+            let created = outputs.filter { $0.deletingLastPathComponent().path == folder.path }
+            if !created.isEmpty { tab.current.selection = created }
+        }
+        refresh(allPanes: true)
+        updateClipboard()
     }
 
     func undo() { replay(.undo) }
@@ -149,7 +185,7 @@ extension ExplorerController {
     /// A successful operation returns the actual path and its inverse. Collect
     /// these together off the main thread, including metadata for copied trees.
     private func performBatch(_ verb: String, inputs: [URL], title: String,
-                              pasteboard: Int? = nil, replay: FileHistory.Direction? = nil,
+                              replay: FileHistory.Direction? = nil,
                               operation: @escaping (Int, URL) throws -> (URL, RestorePoint?)) {
         guard !busy else { return }
         busy = true
@@ -185,13 +221,7 @@ extension ExplorerController {
                 }
                 self.busy = false
                 self.updateLocations(changes)
-                if let pasteboard { FileClipboard.finishMove(pasteboard, retry: failed.map { inputs[$0] }) }
-                for (tab, folder) in visible where folder.isFileURL && tab.current.folder == folder && !tab.current.searching {
-                    let created = outputs.filter { $0.deletingLastPathComponent().path == folder.path }
-                    if !created.isEmpty { tab.current.selection = created }
-                }
-                self.refresh(allPanes: true)
-                self.updateClipboard()
+                self.reveal(outputs, in: visible)
                 if replay == nil && !errors.isEmpty {
                     self.alert("Couldn’t finish \(errors.count) of \(inputs.count) items", errors.prefix(6).joined(separator: "\n"))
                 }
@@ -211,7 +241,7 @@ extension ExplorerController {
         return dialog.runModal() == .alertFirstButtonReturn
     }
 
-    private func updateLocations(_ changes: [RestorePoint]) {
+    func updateLocations(_ changes: [RestorePoint]) {
         let moves = changes.compactMap(\.relocation)
         guard !moves.isEmpty else { return }
         func relocated(_ url: URL) -> URL {

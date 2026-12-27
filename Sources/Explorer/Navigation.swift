@@ -64,7 +64,7 @@ enum Locations {
     }
 }
 
-struct Visit: Equatable {
+struct Visit: Equatable, Codable {
     let folder: URL
     var query = ""
     var selection: [URL] = []
@@ -79,6 +79,7 @@ final class ExplorerTab {
     var current: Visit
     private(set) var back: [Visit] = []
     private(set) var forward: [Visit] = []
+    var folderViews = [String: FolderViewSettings]()
     var grid: Bool
     var iconSize: Int = {
         let size = UserDefaults.standard.integer(forKey: "iconSize")

@@ -46,6 +46,10 @@ final class OperationsTests: XCTestCase {
         let file = try Files.createFile(in: root, name: "Note.txt")
         try Data("Hello".utf8).write(to: file)
         let window = ExplorerController(folder: root)
+        window.resolveTransferConflict = { conflict in
+            XCTAssertEqual(conflict.kind, .files)
+            return TransferDecision(choice: .keepBoth)
+        }
         defer {
             window.window?.close()
             FileClipboard.pasteboard = original

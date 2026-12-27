@@ -4,7 +4,14 @@ cd "$(dirname "$0")/.."
 configuration="${CONFIGURATION:-release}"
 swift build -c "$configuration"
 binary="$(swift build -c "$configuration" --show-bin-path)/Explorer"
-target="$PWD/dist/File Explorer.app"
+target="${EXPLORER_OUTPUT_DIR:-$PWD/dist}/File Explorer.app"
+if [[ -e "$target" ]] && [[ "$(plutil -extract CFBundleIdentifier raw "$target/Contents/Info.plist")" != "io.github.robinsondan87.MacFileExplorer" ]]; then
+    echo "Another app exists at $target" >&2
+    exit 1
+fi
+mkdir -p "$target/Contents/Helpers"
+cp "$(dirname "$binary")/ExplorerLauncher" "$target/Contents/Helpers/"
+codesign --force --sign - "$target/Contents/Helpers/ExplorerLauncher"
 mkdir -p "$target/Contents/MacOS" "$target/Contents/Resources"
 cp "$binary" "$target/Contents/MacOS/Explorer"
 if [[ "$configuration" == release ]]; then

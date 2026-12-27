@@ -6,7 +6,9 @@ let package = Package(
     platforms: [.macOS(.v14)],
     targets: [
         .systemLibrary(name: "CArchive"),
-        .executableTarget(name: "Explorer", dependencies: ["CArchive"]),
-        .testTarget(name: "ExplorerTests", dependencies: ["Explorer"])
+        .target(name: "ExplorerHotKey"),
+        .executableTarget(name: "ExplorerLauncher", dependencies: ["ExplorerHotKey"]),
+        .executableTarget(name: "Explorer", dependencies: ["CArchive", "ExplorerHotKey"]),
+        .testTarget(name: "ExplorerTests", dependencies: ["Explorer", "ExplorerHotKey"])
     ]
 )

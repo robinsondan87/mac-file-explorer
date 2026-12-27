@@ -17,25 +17,157 @@ final class FileBrowser: NSView {
     private var updating = false
     private var lastWidth: CGFloat = -1
 
+    private(set) var sections = FileSections()
+    private(set) var grouping = FileGrouping.none
+    private var search = false
+    private weak var activeTab: ExplorerTab?
+    private var preferenceKey: String?
+    private(set) var loadingPreferences = false
+    private var applyingColumns = false
+    private var columns = ColumnPreferences()
+    var viewStore = FolderViewStore()
+
+    private static let definitions: [(id: String, title: String, width: CGFloat, minimum: CGFloat)] = [
+        ("name", "Name", 300, 170), ("modified", "Date modified", 174, 122),
+        ("kind", "Type", 145, 85), ("size", "Size", 94, 68),
+        ("path", "Folder path", 250, 110), ("extension", "File extension", 130, 114)
+    ]
+
+    /// Called while switching folders or tabs. Loading preferences must never
+    /// record the outgoing tab's settings against the incoming folder.
+    func configure(for visit: Visit, tab: ExplorerTab) {
+        loadingPreferences = true
+        defer { loadingPreferences = false }
+        let key = FolderViewSettings.key(for: visit)
+        let defaults = FolderViewSettings(grid: tab.grid, iconSize: tab.iconSize,
+            compact: UserDefaults.standard.bool(forKey: "compact"), sortKey: tab.sortKey, ascending: tab.ascending)
+        let settings = tab.folderViews[key] ?? (visit.overview ? nil : viewStore.load(key)) ?? defaults
+        activeTab = tab
+        preferenceKey = visit.overview ? nil : key
+        grouping = settings.grouping
+        display([], search: visit.searching, selecting: [])
+        compact = settings.compact
+        iconSize = settings.iconSize
+        grid = settings.grid
+        sort(by: settings.sortKey, ascending: settings.ascending)
+        applyColumns(settings.columns)
+        if !visit.overview { remember() }
+    }
+
+    func remember() {
+        guard let key = preferenceKey, let tab = activeTab else { return }
+        let settings = FolderViewSettings(grid: grid, iconSize: iconSize, compact: compact,
+            sortKey: sortKey, ascending: ascending, grouping: grouping, columns: columns)
+        // A tab's history holds at most 150 earlier visits. Keep independent
+        // state while a folder is reachable with Back or Forward.
+        if tab.folderViews.count >= 150, tab.folderViews[key] == nil {
+            let history = Set((tab.back + tab.forward).map { FolderViewSettings.key(for: $0) })
+            tab.folderViews = tab.folderViews.filter { history.contains($0.key) }
+        }
+        tab.folderViews[key] = settings
+        tab.grid = grid
+        tab.iconSize = iconSize
+        tab.sortKey = sortKey
+        tab.ascending = ascending
+        if !loadingPreferences { viewStore.save(settings, for: key) }
+    }
+
+    func groupMenuItem(enabled: Bool) -> NSMenuItem {
+        let parent = NSMenuItem(title: "Group by", action: nil, keyEquivalent: "")
+        parent.isEnabled = enabled
+        parent.image = Icons.symbol("rectangle.3.group", color: .labelColor, size: 13)
+        parent.submenu = NSMenu(FileGrouping.allCases.map { choice in
+            ActionItem(choice.rawValue, checked: grouping == choice) { [weak self] in self?.group(by: choice) }
+        })
+        return parent
+    }
+
+    func group(by grouping: FileGrouping) {
+        guard self.grouping != grouping else { return }
+        self.grouping = grouping
+        display(items, search: search, selecting: selected.map(\.url))
+        remember()
+    }
+
+    func columnsMenuItem(enabled: Bool) -> NSMenuItem {
+        let item = NSMenuItem(title: "Columns", action: nil, keyEquivalent: "")
+        item.isEnabled = enabled
+        item.image = Icons.symbol("rectangle.split.3x1", color: .labelColor, size: 13)
+        item.submenu = columnMenu()
+        return item
+    }
+
+    fileprivate func columnMenu() -> NSMenu {
+        let items = table.tableColumns.map { column in
+            let key = column.identifier.rawValue, visible = !column.isHidden
+            return ActionItem(column.title, enabled: key != "name", checked: visible) { [weak self] in
+                guard let self else { return }
+                columns.shown[key] = !visible
+                applyColumns(columns)
+                remember()
+            }
+        }
+        return NSMenu(items + [
+            .separator(),
+            ActionItem("Size All Columns to Fit") { [weak self] in self?.fitColumns() },
+            ActionItem("Reset Columns") { [weak self] in self?.applyColumns(ColumnPreferences()); self?.remember() }
+        ])
+    }
+
+    private func fitColumns() {
+        for (index, column) in table.tableColumns.enumerated() where !column.isHidden {
+            columns.widths[column.identifier.rawValue] = tableView(table, sizeToFitWidthOfColumn: index)
+        }
+        applyColumns(columns)
+        remember()
+    }
+
+    private func applyColumns(_ preferences: ColumnPreferences) {
+        applyingColumns = true
+        columns = preferences
+        let requested = preferences.order.isEmpty ? Self.definitions.map(\.id) : preferences.order
+        for (to, id) in requested.prefix(table.tableColumns.count).enumerated() {
+            let from = table.column(withIdentifier: .init(id))
+            if from >= 0 && to != from { table.moveColumn(from, toColumn: to) }
+        }
+        for definition in Self.definitions {
+            let width = preferences.widths[definition.id] ?? definition.width
+            table.tableColumn(withIdentifier: .init(definition.id))?.width = max(definition.minimum, width)
+        }
+        applyingColumns = false
+        lastWidth = -1
+        needsLayout = true
+        layoutSubtreeIfNeeded()
+        table.headerView?.needsDisplay = true
+    }
+
     override func layout() {
         super.layout()
-        // Keep names and sizes visible when two panes share a narrow window.
         let width = tableScroll.contentSize.width
-        guard width > 0, width != lastWidth else { return }
+        guard width > 0, width != lastWidth, !applyingColumns else { return }
         lastWidth = width
-        let columns = table.tableColumns
-        let searching = !columns[4].isHidden
-        for (index, threshold) in [(1, searching ? 700 : 455), (2, searching ? 860 : 635), (3, 235)] {
-            let column = table.tableColumns[index]
-            let hide = width < CGFloat(threshold)
-            if column.isHidden != hide { column.isHidden = hide }
+        applyingColumns = true
+        defer { applyingColumns = false }
+        let list = table.tableColumns
+        guard let name = table.tableColumn(withIdentifier: .init("name")) else { return }
+        for column in list where column !== name {
+            let id = column.identifier.rawValue
+            let automatic: Bool
+            switch id {
+            case "modified": automatic = width >= (search ? 700 : 455)
+            case "kind": automatic = width >= (search ? 860 : 635)
+            case "size": automatic = width >= 235
+            case "path": automatic = search
+            default: automatic = false
+            }
+            let visible = columns.shown[id] ?? automatic
+            if column.isHidden == visible { column.isHidden = !visible }
         }
-        // AppKit resizes the first column before it hides the optional columns.
-        // Recompute it from the final visible set so the right edge stays in view.
-        let fixed = columns.dropFirst().filter { !$0.isHidden }.reduce(0) { $0 + $1.width }
-        columns[0].minWidth = width < 270 ? 130 : 170
-        columns[0].width = max(columns[0].minWidth, floor(width - fixed))
+        let fixed = list.filter { $0 !== name && !$0.isHidden }.reduce(0) { $0 + $1.width }
+        name.minWidth = width < 270 ? 130 : 170
+        name.width = max(name.minWidth, columns.widths["name"] ?? floor(width - fixed))
     }
+
     private(set) var items: [FileItem] = []
     private(set) var sortKey = "name"
     private(set) var ascending = true
@@ -43,7 +175,7 @@ final class FileBrowser: NSView {
     var grid = false {
         didSet {
             guard oldValue != grid else { return }
-            let selection = oldValue ? tiles.selectionIndexes : table.selectedRowIndexes
+            let selection = selectedIndices(inGrid: oldValue)
             let refocus = window?.firstResponder === table || window?.firstResponder === tiles
             // A hidden scroll view still lays out on resize. Empty its backing
             // rows before another directory can invalidate their indexes.
@@ -51,6 +183,7 @@ final class FileBrowser: NSView {
             tableScroll.isHidden = grid
             gridScroll.isHidden = !grid
             reload(selecting: selection)
+            if !loadingPreferences { remember() }
             if refocus { focus() }
         }
     }
@@ -58,6 +191,7 @@ final class FileBrowser: NSView {
         didSet {
             guard oldValue != compact else { return }
             table.rowHeight = compact ? 24 : 32
+            if !loadingPreferences { remember() }
             if !grid { reload(selecting: indexes, preserveScroll: true, notify: false) }
         }
     }
@@ -71,7 +205,17 @@ final class FileBrowser: NSView {
     private var cutPaths = Set<String>()
     func isCut(_ item: FileItem) -> Bool { cutPaths.contains(item.url.path) }
 
-    private var indexes: IndexSet { grid ? tiles.selectionIndexes : table.selectedRowIndexes }
+    private func selectedIndices(inGrid: Bool) -> IndexSet {
+        if inGrid { return IndexSet(tiles.selectionIndexPaths.compactMap { sections.item(at: $0) }) }
+        return IndexSet(table.selectedRowIndexes.compactMap { sections.item(atRow: $0) })
+    }
+    private var indexes: IndexSet { selectedIndices(inGrid: grid) }
+    private func tableRows(_ files: IndexSet) -> IndexSet {
+        IndexSet(files.filter { items.indices.contains($0) }.map { sections.row(forItem: $0) })
+    }
+    private func gridPaths(_ files: IndexSet) -> Set<IndexPath> {
+        Set(files.filter { items.indices.contains($0) }.map { sections.path(forItem: $0) })
+    }
     var selected: [FileItem] { indexes.compactMap { items.indices.contains($0) ? items[$0] : nil } }
 
     override init(frame: NSRect) {
@@ -82,7 +226,7 @@ final class FileBrowser: NSView {
         table.rowHeight = 32
         table.intercellSpacing = .zero
         table.usesAutomaticRowHeights = false
-        table.allowsColumnReordering = false
+        table.allowsColumnReordering = true
         table.columnAutoresizingStyle = .noColumnAutoresizing
         table.allowsMultipleSelection = true
         table.allowsEmptySelection = true
@@ -91,19 +235,12 @@ final class FileBrowser: NSView {
         table.doubleAction = #selector(doubleClick)
         table.headerView = DetailsHeader(frame: NSRect(x: 0, y: 0, width: 0, height: 32))
         table.cornerView = nil
-        let columns: [(String, String, CGFloat, CGFloat)] = [
-            ("name", "Name", 300, 170),
-            ("modified", "Date modified", 174, 122),
-            ("kind", "Type", 145, 85),
-            ("size", "Size", 94, 68),
-            ("path", "Folder path", 250, 110)
-        ]
-        for (id, title, width, minWidth) in columns {
+        for (id, title, width, minWidth) in Self.definitions {
             let column = NSTableColumn(identifier: .init(id))
             column.title = title
             column.minWidth = minWidth
             column.width = width
-            column.isHidden = id == "path"
+            column.isHidden = id == "path" || id == "extension"
             column.sortDescriptorPrototype = NSSortDescriptor(key: id, ascending: true)
             table.addTableColumn(column)
         }
@@ -137,13 +274,14 @@ final class FileBrowser: NSView {
         let paths = Set(urls.map(\.path))
         let revealNewSelection = preserveScroll && !paths.isEmpty && !paths.isSubset(of: selected.map { $0.url.path })
         updating = true
-        if let pathColumn = table.tableColumns.last, pathColumn.isHidden == search {
-            pathColumn.isHidden = !search
+        if self.search != search {
+            self.search = search
             lastWidth = -1
             needsLayout = true
-            if !search && sortKey == "path" { sort(by: "name", ascending: true) }
         }
-        self.items = items.sorted(by: precedes)
+        var sorted = items.sorted(by: precedes)
+        sections = FileSections(&sorted, by: grouping)
+        self.items = sorted
         let rows = paths.isEmpty ? IndexSet() : IndexSet(self.items.indices.filter { paths.contains(self.items[$0].url.path) })
         reload(selecting: rows, preserveScroll: preserveScroll && (!revealNewSelection || rows.isEmpty))
     }
@@ -152,19 +290,19 @@ final class FileBrowser: NSView {
         updating = true
         if grid {
             tiles.reloadData()
-            tiles.selectionIndexes = rows
+            tiles.selectionIndexPaths = gridPaths(rows)
             if !preserveScroll {
                 if let first = rows.first {
-                    tiles.scrollToItems(at: [IndexPath(item: first, section: 0)], scrollPosition: .nearestHorizontalEdge)
+                    tiles.scrollToItems(at: [sections.path(forItem: first)], scrollPosition: .nearestHorizontalEdge)
                 } else {
                     tiles.scroll(.zero)
                 }
             }
         } else {
             table.reloadData()
-            table.selectRowIndexes(rows, byExtendingSelection: false)
+            table.selectRowIndexes(tableRows(rows), byExtendingSelection: false)
             if !preserveScroll {
-                if let first = rows.first { table.scrollRowToVisible(first) }
+                if let first = rows.first { table.scrollRowToVisible(sections.row(forItem: first)) }
                 else { table.scroll(.zero) }
             }
         }
@@ -183,10 +321,10 @@ final class FileBrowser: NSView {
 
     func select(_ rows: IndexSet) {
         if grid {
-            tiles.selectionIndexes = rows
+            tiles.selectionIndexPaths = gridPaths(rows)
             onSelection?()
         } else {
-            table.selectRowIndexes(rows, byExtendingSelection: false)
+            table.selectRowIndexes(tableRows(rows), byExtendingSelection: false)
         }
     }
 
@@ -198,7 +336,30 @@ final class FileBrowser: NSView {
         return makeMenu?()
     }
 
-    @objc private func doubleClick() { open(table.clickedRow) }
+    @objc private func doubleClick() {
+        if let index = sections.item(atRow: table.clickedRow) { open(index) }
+    }
+
+    /// Scroll the selected row or tile into view before placing a field editor.
+    func renameAnchor() -> NSRect? {
+        guard let index = indexes.first else { return nil }
+        if grid {
+            let path = sections.path(forItem: index)
+            tiles.scrollToItems(at: [path], scrollPosition: .nearestHorizontalEdge)
+            tiles.layoutSubtreeIfNeeded()
+            guard let text = tiles.item(at: path)?.textField else { return nil }
+            return text.convert(text.bounds, to: self)
+        }
+        let row = sections.row(forItem: index)
+        let column = table.column(withIdentifier: .init("name"))
+        guard column >= 0 else { return nil }
+        table.scrollRowToVisible(row)
+        table.scrollColumnToVisible(column)
+        table.layoutSubtreeIfNeeded()
+        let frame = table.frameOfCell(atColumn: column, row: row)
+        let label = NSRect(x: frame.minX + 40, y: frame.midY - 9, width: max(30, frame.width - 50), height: 18)
+        return table.convert(label, to: self)
+    }
 
     func open(_ index: Int) {
         guard items.indices.contains(index) else { return }
@@ -206,7 +367,7 @@ final class FileBrowser: NSView {
     }
 
     func sort(by key: String, ascending: Bool) {
-        guard table.tableColumns.contains(where: { $0.identifier.rawValue == key && (key != "path" || !$0.isHidden) }) else { return }
+        guard table.tableColumns.contains(where: { $0.identifier.rawValue == key }) else { return }
         table.sortDescriptors = [NSSortDescriptor(key: key, ascending: ascending)]
     }
 
@@ -219,6 +380,7 @@ final class FileBrowser: NSView {
             if a.size != b.size { return ascending ? (a.size ?? -1) < (b.size ?? -1) : (a.size ?? -1) > (b.size ?? -1) }
             order = .orderedSame
         case "kind": order = a.kind.localizedStandardCompare(b.kind)
+        case "extension": order = a.url.pathExtension.localizedStandardCompare(b.url.pathExtension)
         case "path": order = a.url.deletingLastPathComponent().path.localizedStandardCompare(b.url.deletingLastPathComponent().path)
         default: order = a.name.localizedStandardCompare(b.name)
         }
@@ -258,58 +420,105 @@ final class FileBrowser: NSView {
 }
 
 extension FileBrowser: NSTableViewDataSource, NSTableViewDelegate {
-    func numberOfRows(in tableView: NSTableView) -> Int { grid ? 0 : items.count }
+    func numberOfRows(in tableView: NSTableView) -> Int { grid ? 0 : sections.rowCount }
+
+    func tableViewColumnDidMove(_ notification: Notification) {
+        guard !applyingColumns, !loadingPreferences else { return }
+        columns.order = table.tableColumns.map { $0.identifier.rawValue }
+        remember()
+    }
+
+    func tableViewColumnDidResize(_ notification: Notification) {
+        guard !applyingColumns, !loadingPreferences,
+              let column = notification.userInfo?["NSTableColumn"] as? NSTableColumn else { return }
+        columns.widths[column.identifier.rawValue] = column.width
+        lastWidth = -1
+        needsLayout = true
+        remember()
+    }
+
+    func tableView(_ tableView: NSTableView, sizeToFitWidthOfColumn index: Int) -> CGFloat {
+        guard tableView.tableColumns.indices.contains(index) else { return 100 }
+        let column = tableView.tableColumns[index]
+        let id = column.identifier.rawValue
+        let attributes: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 13)]
+        var width = (column.title as NSString).size(withAttributes: attributes).width + 42
+        // Avoid unbounded layout work in folders with very large item counts.
+        for file in items.prefix(2000) {
+            let text = DetailsCell.value(for: file, column: id) as NSString
+            width = max(width, text.size(withAttributes: attributes).width + (id == "name" ? 58 : 24))
+        }
+        return max(column.minWidth, min(ceil(width), 900))
+    }
+
+    func tableView(_ tableView: NSTableView, isGroupRow row: Int) -> Bool { sections.header(at: row) != nil }
+    func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool { sections.item(atRow: row) != nil }
 
     func tableView(_ tableView: NSTableView, sortDescriptorsDidChange oldDescriptors: [NSSortDescriptor]) {
         guard let descriptor = tableView.sortDescriptors.first, let key = descriptor.key else { return }
         sortKey = key
         ascending = descriptor.ascending
         tableView.headerView?.needsDisplay = true
-        if !updating { display(items, search: table.tableColumns.last?.isHidden == false, selecting: selected.map(\.url)) }
+        if !updating && !loadingPreferences {
+            display(items, search: search, selecting: selected.map(\.url))
+            remember()
+        }
     }
 
     func tableViewSelectionDidChange(_ notification: Notification) { selectionChanged(inGrid: false) }
 
     func tableView(_ tableView: NSTableView, typeSelectStringFor tableColumn: NSTableColumn?, row: Int) -> String? {
-        items[row].name
+        sections.item(atRow: row).map { items[$0].name }
     }
 
     func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? { DetailsRow() }
 
     func tableView(_ tableView: NSTableView, viewFor column: NSTableColumn?, row: Int) -> NSView? {
-        guard let id = column?.identifier, items.indices.contains(row) else { return nil }
-        let item = items[row]
+        if let title = sections.header(at: row) {
+            let header = tableView.makeView(withIdentifier: FileGroupHeader.id, owner: nil) as? FileGroupHeader ?? FileGroupHeader()
+            header.identifier = FileGroupHeader.id
+            header.setCaption(title)
+            return header
+        }
+        guard let id = column?.identifier, let index = sections.item(atRow: row) else { return nil }
+        let item = items[index]
         let cell = tableView.makeView(withIdentifier: id, owner: nil) as? DetailsCell ?? DetailsCell(id: id)
         cell.configure(item: item, cut: isCut(item))
         return cell
     }
 
     func tableView(_ tableView: NSTableView, pasteboardWriterForRow row: Int) -> NSPasteboardWriting? {
-        items[row].url.isFileURL ? items[row].url as NSURL : nil
+        guard let index = sections.item(atRow: row), items[index].url.isFileURL else { return nil }
+        return items[index].url as NSURL
     }
 
     func tableView(_ tableView: NSTableView, validateDrop info: NSDraggingInfo, proposedRow: Int,
                    proposedDropOperation: NSTableView.DropOperation) -> NSDragOperation {
         let row = tableView.row(at: tableView.convert(info.draggingLocation, from: nil))
-        let folder = items.indices.contains(row) && items[row].isFolder ? row : nil
-        tableView.setDropRow(folder ?? -1, dropOperation: .on)
+        let folder = sections.item(atRow: row).flatMap { items[$0].isFolder ? $0 : nil }
+        tableView.setDropRow(folder == nil ? -1 : row, dropOperation: .on)
         return dropOperation(info, folderIndex: folder)
     }
 
     func tableView(_ tableView: NSTableView, acceptDrop info: NSDraggingInfo, row: Int,
                    dropOperation: NSTableView.DropOperation) -> Bool {
-        acceptDrop(info, folderIndex: row >= 0 ? row : nil)
+        acceptDrop(info, folderIndex: sections.item(atRow: row))
     }
 }
 
 private final class FileTable: NSTableView {
     weak var browser: FileBrowser?
     override func menu(for event: NSEvent) -> NSMenu? {
-        browser?.menu(forIndex: row(at: convert(event.locationInWindow, from: nil)))
+        let row = row(at: convert(event.locationInWindow, from: nil))
+        return browser?.menu(forIndex: browser?.sections.item(atRow: row))
     }
 }
 
 private final class DetailsHeader: NSTableHeaderView {
+    override func menu(for event: NSEvent) -> NSMenu? {
+        (tableView as? FileTable)?.browser?.columnMenu()
+    }
+
     override func draw(_ dirtyRect: NSRect) {
         guard let tableView else { return }
         Palette.surface.setFill()
@@ -324,7 +533,7 @@ private final class DetailsHeader: NSTableHeaderView {
             ]
             let title = column.title as NSString
             let size = title.size(withAttributes: attributes)
-            let x = frame.minX + (index == 0 ? 16 : 10)
+            let x = frame.minX + (column.identifier.rawValue == "name" ? 16 : 10)
             title.draw(at: NSPoint(x: x, y: floor(frame.midY - size.height / 2)), withAttributes: attributes)
             if sorted {
                 let symbol = sort?.ascending == true ? "chevron.up" : "chevron.down"
@@ -395,15 +604,20 @@ private final class DetailsCell: NSTableCellView {
 
     required init?(coder: NSCoder) { fatalError() }
 
+    static func value(for item: FileItem, column: String) -> String {
+        switch column {
+        case "modified": return item.modified.map { dates.string(from: $0) } ?? ""
+        case "kind": return item.kind
+        case "size": return item.size.map { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) } ?? ""
+        case "path": return item.url.deletingLastPathComponent().path
+        case "extension": return item.isFolder ? "" : item.url.pathExtension
+        default: return item.name
+        }
+    }
+
     func configure(item: FileItem, cut: Bool) {
-        let value: String
-        switch identifier?.rawValue {
-        case "modified": value = item.modified.map { Self.dates.string(from: $0) } ?? ""
-        case "kind": value = item.kind
-        case "size": value = item.size.map { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) } ?? ""
-        case "path": value = item.url.deletingLastPathComponent().path
-        default:
-            value = item.name
+        let value = Self.value(for: item, column: identifier?.rawValue ?? "name")
+        if identifier?.rawValue == "name" {
             imageView?.image = Icons.image(item.url, size: 20)
             imageView?.alphaValue = cut || item.isHidden ? 0.48 : 1
         }

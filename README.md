@@ -11,7 +11,15 @@ Built with Swift, AppKit, Spotlight and the system copy of libarchive. No extra 
 
 *The app in Details view with sample files. [Light mode](Documentation/details.png) · [Dark mode](Documentation/dark.png)*
 
-## Two themes in 1.2
+## New in 1.3
+
+- **Copy and move** show progress, speed and time remaining on longer transfers. Pause, resume or cancel. Completed items stay in place and can be undone. For conflicts choose Keep Both, Replace, Skip or, for two folders, Merge Folders. Apply a decision to the remaining conflicts of the same kind.
+- **F2** edits one name in place. Select several items for a batch preview with numbering, find and replace, prefixes and suffixes. Press Return to finish an inline rename or Esc to cancel.
+- **View** on the command bar groups by date modified, type or size. Drag Details headers to reorder them, drag their edges to resize, or right-click a header to choose columns. Explorer remembers the last 256 customised layouts, keeping searches separate.
+- **File Explorer → Reopen Tabs and Panes on Launch** restores your workspace after quitting. Switch it off to clear the saved workspace. Closing a window before quitting removes it from the next session.
+- **Option+Command+E** brings File Explorer forward, even with its windows closed. To launch after quitting too, enable **File Explorer → Keep Shortcut in Menu Bar After Quit**. This runs a small companion until you reopen Explorer, quit the launcher or log out.
+
+## Two themes
 
 Use the palette button at the top right or choose **View → Theme**. **Windows** is the default with yellow folders and the familiar command bar. **Apple Liquid Glass** uses native glass controls, a translucent sidebar and blue Mac folders. The same shortcuts and file operations work in both themes. Switch without losing your tabs, selections, searches or undo history. Your choice applies to all windows and is saved for next time.
 
@@ -100,6 +108,8 @@ Ctrl and Command both work for the common letter shortcuts below. On Mac keyboar
 | Cut / copy / paste | Ctrl+X / Ctrl+C / Ctrl+V |
 | Select all / copy as path | Ctrl+A / Ctrl+Shift+C |
 | Rename / refresh | F2 / F5 |
+| Batch rename | Ctrl+Shift+R |
+| Show Explorer globally | Option+Command+E |
 | Move to Trash | Forward Delete, Fn+Delete or Command+Delete |
 | Go back | Backspace |
 | Undo / redo a file operation | Ctrl+Z / Ctrl+Y or Command+Shift+Z |
@@ -110,13 +120,13 @@ Ctrl and Command both work for the common letter shortcuts below. On Mac keyboar
 
 ## File handling and privacy
 
-File operations apply to real files. Pasting a duplicate keeps both and adds a number to the new name. Cut marks files for moving when pasted inside File Explorer. Esc cancels a pending cut. Delete asks first and uses macOS Trash. There is no permanent-delete command.
+File operations apply to real files. Keep Both adds a number to the incoming name. Replace sends the previous item to Trash. Merge Folders keeps unrelated items in the destination. Cut marks files for moving when pasted inside File Explorer. Esc cancels a pending cut. Delete asks first and uses macOS Trash. There is no permanent-delete command.
 
 Undo groups multiple selected items into one step. The app checks file identity and refuses to overwrite occupied paths. Before undoing a copy, creation or extraction, it checks the output for changes, including new files inside folders. Undo sends those outputs to Trash, so redo depends on them remaining there. A new operation clears redo history. Closing a window clears its history.
 
-The app stores your theme, display preferences, pinned folder paths and up to 15 recent paths locally in macOS preferences. Choose **Clear** beside Recent to clear that list. It does not send files or usage data to a server. macOS may ask for access to protected locations. Cloud storage and network shares depend on the providers and volumes available on the Mac. Previewing a cloud file can cause its provider to download it.
+The app stores your theme, folder layouts, open tabs and search terms when session restore is enabled, pinned folder paths and up to 15 recent paths locally in macOS preferences. Choose **Clear** beside Recent to clear that list. It does not send files or usage data to a server. macOS may ask for access to protected locations. Cloud storage and network shares depend on the providers and volumes available on the Mac. Previewing a cloud file can cause its provider to download it.
 
-Cloud sync controls, a network connection manager, Windows shell extensions and a system-wide Win+E shortcut are outside the app.
+Cloud sync controls, a network connection manager, Windows shell extensions and Windows drive letters are outside the app.
 
 ## Development
 

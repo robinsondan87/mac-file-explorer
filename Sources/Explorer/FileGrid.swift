@@ -34,13 +34,13 @@ final class FileGrid: NSCollectionView {
     fileprivate var preset: IconPreset = .large {
         didSet {
             guard oldValue != preset, let layout = collectionViewLayout as? NSCollectionViewFlowLayout else { return }
-            let selection = selectionIndexes
-            let anchor = selection.first ?? indexPathsForVisibleItems().map(\.item).min()
+            let selection = selectionIndexPaths
+            let anchor = selection.min() ?? indexPathsForVisibleItems().min()
             layout.itemSize = preset.tileSize
             reloadData()
-            selectionIndexes = selection
-            if let anchor, anchor < numberOfItems(inSection: 0) {
-                scrollToItems(at: [IndexPath(item: anchor, section: 0)], scrollPosition: .nearestHorizontalEdge)
+            selectionIndexPaths = selection
+            if let anchor, anchor.section < numberOfSections, anchor.item < numberOfItems(inSection: anchor.section) {
+                scrollToItems(at: [anchor], scrollPosition: .nearestHorizontalEdge)
             }
         }
     }
@@ -59,6 +59,8 @@ final class FileGrid: NSCollectionView {
         allowsEmptySelection = true
         focusRingType = .none
         register(FileTile.self, forItemWithIdentifier: FileTile.id)
+        register(FileGroupHeader.self, forSupplementaryViewOfKind: NSCollectionView.elementKindSectionHeader,
+                 withIdentifier: FileGroupHeader.id)
         registerForDraggedTypes([.fileURL])
         setDraggingSourceOperationMask([.copy, .move], forLocal: true)
         setDraggingSourceOperationMask([.copy, .move], forLocal: false)
@@ -68,12 +70,13 @@ final class FileGrid: NSCollectionView {
     required init?(coder: NSCoder) { fatalError() }
 
     override func menu(for event: NSEvent) -> NSMenu? {
-        browser?.menu(forIndex: indexPathForItem(at: convert(event.locationInWindow, from: nil))?.item)
+        let path = indexPathForItem(at: convert(event.locationInWindow, from: nil))
+        return browser?.menu(forIndex: path.flatMap { browser?.sections.item(at: $0) })
     }
 
     override func mouseDown(with event: NSEvent) {
         if event.clickCount == 2, let path = indexPathForItem(at: convert(event.locationInWindow, from: nil)) {
-            browser?.open(path.item)
+            if let index = browser?.sections.item(at: path) { browser?.open(index) }
         } else {
             super.mouseDown(with: event)
         }
@@ -90,32 +93,55 @@ final class FileGrid: NSCollectionView {
         let continuing = event.timestamp - typedAt < 0.8 && prefix != input
         typedAt = event.timestamp
         prefix = continuing ? prefix + input : input
-        let start = (selectionIndexes.first ?? -1) + (continuing ? 0 : 1)
+        let selected = selectionIndexPaths.min().flatMap { browser.sections.item(at: $0) }
+        let start = (selected ?? -1) + (continuing ? 0 : 1)
         for offset in browser.items.indices {
             let index = (max(start, 0) + offset) % browser.items.count
             let name = browser.items[index].name
             if name.range(of: prefix, options: [.anchored, .caseInsensitive, .diacriticInsensitive]) != nil {
                 browser.select([index])
-                scrollToItems(at: [IndexPath(item: index, section: 0)], scrollPosition: .nearestHorizontalEdge)
+                scrollToItems(at: [browser.sections.path(forItem: index)], scrollPosition: .nearestHorizontalEdge)
                 return
             }
         }
     }
 }
 
-extension FileBrowser: NSCollectionViewDataSource, NSCollectionViewDelegate {
+extension FileBrowser: NSCollectionViewDataSource, NSCollectionViewDelegateFlowLayout {
     var iconSize: Int {
         get { tiles.preset.rawValue }
-        set { tiles.preset = IconPreset(rawValue: newValue) ?? .large }
+        set {
+            guard iconSize != newValue else { return }
+            tiles.preset = IconPreset(rawValue: newValue) ?? .large
+            if !loadingPreferences { remember() }
+        }
+    }
+
+    func numberOfSections(in collectionView: NSCollectionView) -> Int {
+        grid ? max(1, sections.groups.count) : 1
+    }
+
+    func collectionView(_ collectionView: NSCollectionView, layout collectionViewLayout: NSCollectionViewLayout,
+                        referenceSizeForHeaderInSection section: Int) -> NSSize {
+        grid && sections.hasHeaders ? NSSize(width: collectionView.bounds.width, height: 30) : .zero
+    }
+
+    func collectionView(_ collectionView: NSCollectionView, viewForSupplementaryElementOfKind kind: NSCollectionView.SupplementaryElementKind,
+                        at indexPath: IndexPath) -> NSView {
+        let header = collectionView.makeSupplementaryView(ofKind: kind, withIdentifier: FileGroupHeader.id,
+                                                          for: indexPath) as! FileGroupHeader
+        if sections.groups.indices.contains(indexPath.section) { header.setCaption(sections.groups[indexPath.section].caption) }
+        return header
     }
 
     func collectionView(_ collectionView: NSCollectionView, numberOfItemsInSection section: Int) -> Int {
-        grid ? items.count : 0
+        grid && sections.groups.indices.contains(section) ? sections.groups[section].files.count : 0
     }
 
     func collectionView(_ collectionView: NSCollectionView, itemForRepresentedObjectAt indexPath: IndexPath) -> NSCollectionViewItem {
         let tile = collectionView.makeItem(withIdentifier: FileTile.id, for: indexPath) as! FileTile
-        let item = items[indexPath.item]
+        guard let index = sections.item(at: indexPath) else { return tile }
+        let item = items[index]
         tile.configure(item, cut: isCut(item), preset: tiles.preset)
         return tile
     }
@@ -129,22 +155,25 @@ extension FileBrowser: NSCollectionViewDataSource, NSCollectionViewDelegate {
     }
 
     func collectionView(_ collectionView: NSCollectionView, pasteboardWriterForItemAt indexPath: IndexPath) -> NSPasteboardWriting? {
-        items[indexPath.item].url.isFileURL ? items[indexPath.item].url as NSURL : nil
+        guard let index = sections.item(at: indexPath), items[index].url.isFileURL else { return nil }
+        return items[index].url as NSURL
     }
 
     func collectionView(_ collectionView: NSCollectionView, validateDrop draggingInfo: NSDraggingInfo,
                         proposedIndexPath: AutoreleasingUnsafeMutablePointer<NSIndexPath>,
                         dropOperation: UnsafeMutablePointer<NSCollectionView.DropOperation>) -> NSDragOperation {
         let point = collectionView.convert(draggingInfo.draggingLocation, from: nil)
-        let folder = collectionView.indexPathForItem(at: point).flatMap { items[$0.item].isFolder ? $0.item : nil }
-        proposedIndexPath.pointee = NSIndexPath(forItem: folder ?? items.count, inSection: 0)
+        let folder = collectionView.indexPathForItem(at: point).flatMap { sections.item(at: $0) }
+            .flatMap { items[$0].isFolder ? $0 : nil }
+        let end = IndexPath(item: sections.groups.last?.files.count ?? 0, section: max(0, sections.groups.count - 1))
+        proposedIndexPath.pointee = (folder.map { sections.path(forItem: $0) } ?? end) as NSIndexPath
         dropOperation.pointee = folder == nil ? .before : .on
         return self.dropOperation(draggingInfo, folderIndex: folder)
     }
 
     func collectionView(_ collectionView: NSCollectionView, acceptDrop draggingInfo: NSDraggingInfo,
                         indexPath: IndexPath, dropOperation: NSCollectionView.DropOperation) -> Bool {
-        acceptDrop(draggingInfo, folderIndex: dropOperation == .on ? indexPath.item : nil)
+        acceptDrop(draggingInfo, folderIndex: dropOperation == .on ? sections.item(at: indexPath) : nil)
     }
 }
 
