@@ -2,6 +2,13 @@ import AppKit
 
 final class ExplorerWindow: NSWindow {
     override func sendEvent(_ event: NSEvent) {
+        if [.leftMouseDown, .rightMouseDown, .otherMouseDown].contains(event.type),
+           let explorer = windowController as? ExplorerController, explorer.ui.split {
+            let other = explorer.ui.other
+            if other.bounds.contains(other.convert(event.locationInWindow, from: nil)) {
+                explorer.activate(other)
+            }
+        }
         if event.type == .keyDown, attachedSheet == nil,
            let explorer = windowController as? ExplorerController, explorer.handleKey(event) { return }
         if event.type == .otherMouseDown, let explorer = windowController as? ExplorerController {
@@ -14,27 +21,27 @@ final class ExplorerWindow: NSWindow {
 
 final class ExplorerController: NSWindowController, NSWindowDelegate, NSSearchFieldDelegate {
     let ui = ExplorerLayout()
-    var browser: FileBrowser { ui.browser }
+    var browser: FileBrowser { pane.browser }
     var sidebar: Sidebar { ui.sidebar }
     var tools: CommandBar { ui.tools }
     var nav: NavigationBar { ui.nav }
-    var tabs: [ExplorerTab]
-    var index = 0
+    var tabs: [ExplorerTab] {
+        get { pane.tabs }
+        set { pane.tabs = newValue }
+    }
+    var index: Int {
+        get { pane.index }
+        set { pane.index = newValue }
+    }
     var tab: ExplorerTab { tabs[index] }
     var visit: Visit { tab.current }
     var selected: [FileItem] { visit.overview ? [] : browser.selected }
-    var writableLocation: Bool { visit.folder.isFileURL && !visit.searching && !busy }
+    var writableLocation: Bool { visit.folder.isFileURL && !visit.searching && !busy && pane.loadError == nil }
     var busy = false
     var operationStatus = ""
-    var undoBatch: [RestorePoint] = []
+    let history = FileHistory()
     var hidden = UserDefaults.standard.bool(forKey: "showHidden")
     var didClose: (() -> Void)?
-    private let watcher = FolderObserver()
-    private var job: BlockOperation?
-    private var generation = UUID()
-    private var loading = false
-    private var switching = false
-    private var loadError: String?
     private static let workers: OperationQueue = {
         let queue = OperationQueue()
         queue.maxConcurrentOperationCount = 4
@@ -44,7 +51,7 @@ final class ExplorerController: NSWindowController, NSWindowDelegate, NSSearchFi
     private let searchLimit = 5_000
     private static let recentChanged = Notification.Name("Explorer.recentChanged")
     @objc private func syncRecent(_ notification: Notification) {
-        if notification.object as? ExplorerController !== self { updateOverview() }
+        if visiblePanes.contains(where: { $0.visit.overview }) { updateOverview() }
     }
     var recent: [URL] {
         get { (UserDefaults.standard.stringArray(forKey: "recentItems") ?? []).compactMap { URL(string: $0) } }
@@ -55,7 +62,6 @@ final class ExplorerController: NSWindowController, NSWindowDelegate, NSSearchFi
     }
 
     init(folder: URL = Locations.home) {
-        tabs = [ExplorerTab(folder, grid: UserDefaults.standard.bool(forKey: "grid"))]
         let window = ExplorerWindow(contentRect: NSRect(x: 0, y: 0, width: 1160, height: 740),
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered, defer: false)
@@ -71,7 +77,8 @@ final class ExplorerController: NSWindowController, NSWindowDelegate, NSSearchFi
         window.delegate = self
         window.center()
         window.setFrameAutosaveName("ExplorerWindow")
-        browser.compact = UserDefaults.standard.bool(forKey: "compact")
+        tabs = [ExplorerTab(folder, grid: UserDefaults.standard.bool(forKey: "grid"))]
+        ui.panes.forEach(setUpPane)
         ui.showSidebar = !UserDefaults.standard.bool(forKey: "hideSidebar")
         NotificationCenter.default.addObserver(self, selector: #selector(syncRecent), name: Self.recentChanged, object: nil)
         setUpNavigation()
@@ -107,26 +114,9 @@ final class ExplorerController: NSWindowController, NSWindowDelegate, NSSearchFi
         sidebar.onNavigate = { [weak self] url in self?.navigate(url) }
         sidebar.onNewTab = { [weak self] url in self?.newTab(url) }
         sidebar.canDrop = { [weak self] _ in self?.busy == false }
-        browser.canDrop = { [weak self] folder in
-            guard let self else { return false }
-            return !busy && (folder != nil || writableLocation)
-        }
         sidebar.onDrop = { [weak self] urls, target, move in self?.transfer(urls, to: target, move: move) }
         sidebar.onPinsChanged = { [weak self] in self?.updateOverview() }
         sidebar.onVolumesChanged = { [weak self] in self?.updateOverview() }
-        ui.overview.onOpen = { [weak self] url in self?.openURL(url) }
-        ui.overview.onNewTab = { [weak self] url in self?.newTab(url) }
-        ui.overview.isPinned = { [weak self] url in self?.sidebar.isPinned(url) ?? false }
-        ui.overview.onPin = { [weak self] url in self?.sidebar.togglePin(url) }
-        ui.overview.onClear = { [weak self] in self?.recent = []; self?.updateOverview() }
-        ui.overview.onForget = { [weak self] url in self?.recent.removeAll { $0 == url }; self?.updateOverview() }
-        browser.onSelection = { [weak self] in self?.selectionChanged() }
-        browser.onOpen = { [weak self] item in self?.open(item) }
-        browser.onDrop = { [weak self] urls, folder, move in
-            guard let self, folder != nil || writableLocation else { return }
-            transfer(urls, to: folder ?? visit.folder, move: move)
-        }
-        browser.makeMenu = { [weak self] in self?.contextMenu() ?? NSMenu() }
     }
 
     func windowDidBecomeKey(_ notification: Notification) { updateClipboard() }
@@ -135,14 +125,13 @@ final class ExplorerController: NSWindowController, NSWindowDelegate, NSSearchFi
         return true
     }
     func windowWillClose(_ notification: Notification) {
-        job?.cancel()
+        ui.panes.forEach { $0.stop() }
         NotificationCenter.default.removeObserver(self)
-        watcher.stop()
         ui.inspector.show([])
         didClose?()
     }
     func focus() {
-        if visit.overview { window?.makeFirstResponder(ui.overview) }
+        if visit.overview { window?.makeFirstResponder(pane.overview) }
         else { browser.focus() }
     }
 
@@ -154,6 +143,14 @@ final class ExplorerController: NSWindowController, NSWindowDelegate, NSSearchFi
 
     func open(_ item: FileItem) {
         if item.isFolder { navigate(item.url) }
+        else if item.url.archive != nil {
+            if !ui.inspecting { togglePreview() }
+            else { updateUI() }
+        }
+        else if ArchiveReader.supports(item.url) {
+            remember(item.url)
+            navigate(ArchiveLocation(source: item.url).url)
+        }
         else if NSWorkspace.shared.open(item.url) { remember(item.url) }
         else { alert("Couldn’t open “" + item.name + "”", "Check the file permissions and its default application.") }
     }
@@ -178,11 +175,14 @@ final class ExplorerController: NSWindowController, NSWindowDelegate, NSSearchFi
     }
     func up() {
         if visit.searching { clearSearch(); return }
-        if let url = Locations.parent(visit.folder) { navigate(url, selecting: [visit.folder]) }
+        if let url = Locations.parent(visit.folder) {
+            let item = visit.folder.archive.flatMap { $0.path.isEmpty ? $0.source : nil } ?? visit.folder
+            navigate(url, selecting: [item])
+        }
     }
-    func refresh() {
+    func refresh(allPanes: Bool = false) {
         sidebar.refresh(hidden: hidden)
-        load(preserving: true)
+        for p in (allPanes ? visiblePanes : [pane]) { load(p, preserving: true) }
     }
     func newTab(_ url: URL = Locations.home) {
         tabs.append(ExplorerTab(url, grid: UserDefaults.standard.bool(forKey: "grid")))
@@ -195,6 +195,13 @@ final class ExplorerController: NSWindowController, NSWindowDelegate, NSSearchFi
     }
     func closeTab(_ i: Int) {
         guard tabs.indices.contains(i) else { return }
+        if tabs.count == 1 && ui.split {
+            let closing = pane
+            activate(ui.other)
+            toggleSplit()
+            closing.hasRendered = false
+            return
+        }
         guard tabs.count > 1 else { window?.performClose(nil); return }
         tabs.remove(at: i)
         if i < index || index == tabs.count { index -= 1 }
@@ -223,8 +230,7 @@ final class ExplorerController: NSWindowController, NSWindowDelegate, NSSearchFi
         return false
     }
 
-    func render() {
-        switching = true
+    func syncChrome() {
         ui.strip.tabs = tabs
         ui.strip.index = index
         ui.strip.rebuild()
@@ -234,102 +240,158 @@ final class ExplorerController: NSWindowController, NSWindowDelegate, NSSearchFi
         nav.up.isEnabled = visit.searching || Locations.parent(visit.folder) != nil
         nav.search.placeholderAttributedString = NSAttributedString(string: "Search " + Locations.title(visit.scope),
             attributes: [.foregroundColor: Palette.muted, .font: NSFont.systemFont(ofSize: 13)])
+        nav.search.toolTip = visit.inArchive ? "Search names inside this archive" : "Search names and indexed content. Try name:report, ext:pdf or content:invoice."
         nav.search.stringValue = visit.query
         window?.title = visit.title + " – File Explorer"
-        sidebar.select(visit.folder)
-        ui.overview.isHidden = !visit.overview
+        sidebar.select(visit.folder.archive?.source.deletingLastPathComponent() ?? visit.folder)
+    }
+
+    func render(_ target: ExplorerPane? = nil) {
+        let p = target ?? pane
+        let visit = p.visit, browser = p.browser, tab = p.tab
+        p.switching = true
+        p.hasRendered = true
+        if p === pane { syncChrome() }
+        p.overview.isHidden = !visit.overview
         browser.isHidden = visit.overview
-        if visit.overview && ui.inspecting { ui.inspecting = false; ui.layoutSubtreeIfNeeded() }
+        if p === pane && visit.overview && ui.inspecting { ui.inspecting = false; ui.layoutSubtreeIfNeeded() }
         browser.currentFolder = visit.folder.isFileURL && !visit.searching ? visit.folder : nil
         browser.iconSize = tab.iconSize
         browser.grid = tab.grid
         browser.display([], search: visit.searching, selecting: [])
         browser.sort(by: tab.sortKey, ascending: tab.ascending)
-        switching = false
-        focus()
-        watcher.watch(visit.folder.isFileURL && !visit.searching ? visit.folder : nil) { [weak self] in
-            guard let self, !busy else { return }
-            load(preserving: true)
+        p.switching = false
+        if p === pane { focus() }
+        let watched = visit.folder.archive?.source ?? (visit.folder.isFileURL && !visit.searching ? visit.folder : nil)
+        p.watcher.watch(watched) { [weak self, weak p] in
+            guard let self, let p, !busy else { return }
+            load(p, preserving: true)
             sidebar.refresh(hidden: hidden)
         }
-        load()
+        load(p)
     }
 
     func updateOverview() {
-        if visit.overview {
-            ui.overview.display(visit.folder, pins: sidebar.pinned, recent: recent)
-            updateUI()
+        for p in visiblePanes where p.visit.overview {
+            p.overview.display(p.visit.folder, pins: sidebar.pinned, recent: recent)
         }
+        updateUI()
     }
 
-    func load(preserving: Bool = false) {
-        job?.cancel()
-        generation = UUID()
-        loadError = nil
-        ui.message.isHidden = true
-        if visit.overview {
-            loading = false
+    private enum Loaded {
+        case listing([FileItem])
+        case archiveFile(URL, parent: URL)
+    }
+
+    func load(_ p: ExplorerPane, preserving: Bool = false) {
+        p.job?.cancel()
+        p.generation = UUID()
+        p.loadError = nil
+        p.setMessage(nil)
+        if p.visit.overview {
+            p.loading = false
             updateOverview()
             return
         }
-        loading = true
-        if !preserving { setMessage(visit.searching ? "Searching…   Press Esc to cancel." : "Working on it…") }
+        p.loading = true
+        p.stage = p.visit.inArchive ? "Reading archive" : p.visit.searching ? "Searching Spotlight" : "Loading folder"
+        if !preserving { p.setMessage(p.stage + "…") }
         updateUI()
-        let request = generation, target = visit, hidden = self.hidden, limit = searchLimit
+        let request = p.generation, target = p.visit, hidden = self.hidden, limit = searchLimit
+        let showProgress = !preserving || p.browser.items.isEmpty
         let operation = BlockOperation()
-        operation.addExecutionBlock { [weak self, weak operation] in
+        operation.addExecutionBlock { [weak self, weak p, weak operation] in
             guard let operation, !operation.isCancelled else { return }
-            let result = Result {
+            let result = Result { () -> Loaded in
+                if let archive = target.folder.archive {
+                    // A path typed in the address bar can end in a file. Resolve it
+                    // on this worker so a large archive never blocks text entry.
+                    if !archive.path.isEmpty, let entry = try archive.reader().member(at: archive.path), !entry.isFolder {
+                        return .archiveFile(archive.item(entry).url, parent: archive.parent)
+                    }
+                    return .listing(try archive.items(hidden: hidden, query: target.query, limit: limit))
+                }
                 if target.searching {
-                    return try Files.search(target.scope, query: target.query, hidden: hidden, limit: limit,
-                        progress: { [weak self] matches in
-                            DispatchQueue.main.async { [weak self] in
-                                guard let self, generation == request, !operation.isCancelled else { return }
-                                setMessage(nil)
-                                let selection = visit.selection
-                                switching = true
-                                browser.display(matches, search: true, selecting: selection, preserveScroll: true)
-                                switching = false
+                    let results = try IndexedSearch.run(target.scope, query: target.query, hidden: hidden, limit: limit,
+                        status: { stage in
+                            DispatchQueue.main.async { [weak self, weak p] in
+                                guard let self, let p, p.generation == request else { return }
+                                p.stage = stage.rawValue
+                                if !p.message.isHidden { p.setMessage(p.stage + "…") }
+                                updateUI()
+                            }
+                        },
+                        progress: { matches in
+                            guard showProgress else { return }
+                            DispatchQueue.main.async { [weak self, weak p] in
+                                guard let self, let p, p.generation == request, !operation.isCancelled else { return }
+                                p.setMessage(nil)
+                                p.switching = true
+                                p.browser.display(matches, search: true, selecting: p.visit.selection, preserveScroll: true)
+                                p.switching = false
                                 updateUI()
                             }
                         }, cancelled: { operation.isCancelled })
+                    return .listing(results)
                 }
-                return try Files.list(target.folder, hidden: hidden)
+                return .listing(try Files.list(target.folder, hidden: hidden))
             }
-            DispatchQueue.main.async { [weak self] in
-                guard let self, generation == request, !operation.isCancelled else { return }
-                loading = false
+            DispatchQueue.main.async { [weak self, weak p] in
+                guard let self, let p, p.generation == request, !operation.isCancelled else { return }
+                p.loading = false
+                p.job = nil
                 do {
-                    let files = try result.get()
-                    browser.display(files, search: target.searching, selecting: visit.selection, preserveScroll: preserving || target.searching)
-                    setMessage(files.isEmpty ? (target.searching ? "No items match your search." : "This folder is empty.") : nil)
+                    switch try result.get() {
+                    case .archiveFile(let url, let parent):
+                        p.tab.current = Visit(folder: parent, selection: [url])
+                        if p === pane && !ui.inspecting { togglePreview() }
+                        render(p)
+                        return
+                    case .listing(let files):
+                        p.browser.display(files, search: target.searching, selecting: p.visit.selection, preserveScroll: preserving || target.searching)
+                        let empty = target.inArchive && target.query.lowercased().hasPrefix("content:")
+                            ? "Search by name inside archives. Extract files to search their contents."
+                            : (target.searching ? "No items match your search." : "This folder is empty.")
+                        p.setMessage(files.isEmpty ? empty : nil)
+                    }
                 } catch {
-                    loadError = error.localizedDescription
-                    browser.display([], search: target.searching, selecting: [])
-                    setMessage("Couldn’t read “" + Locations.title(target.scope) + "”\n\n" + error.localizedDescription)
+                    p.loadError = error.localizedDescription
+                    p.browser.display([], search: target.searching, selecting: [])
+                    p.setMessage("Couldn’t read “" + Locations.title(target.scope) + "”\n\n" + error.localizedDescription)
                 }
                 updateUI()
             }
         }
-        job = operation
+        p.job = operation
         Self.workers.addOperation(operation)
     }
 
-    private func setMessage(_ message: String?) {
-        ui.message.stringValue = message ?? ""
-        ui.message.isHidden = message == nil
-    }
-    private func selectionChanged() {
-        guard !switching else { return }
-        tab.current.selection = selected.map(\.url)
-        tab.sortKey = browser.sortKey
-        tab.ascending = browser.ascending
+    func selectionChanged(in p: ExplorerPane) {
+        guard !p.switching else { return }
+        p.tab.current.selection = p.browser.selected.map(\.url)
+        p.tab.sortKey = p.browser.sortKey
+        p.tab.ascending = p.browser.ascending
         updateUI()
     }
+
     func updateUI() {
         let items = selected
         let folder = !visit.overview
-        let canAct = !items.isEmpty && !busy
+        let canAct = !items.isEmpty && !busy && !visit.inArchive
+        let loading = pane.loading
+        tools.split.active = ui.split
+        tools.undo.isEnabled = history.canUndo && !busy
+        tools.redo.isEnabled = history.canRedo && !busy
+        tools.undo.toolTip = history.undoTitle + "  ⌘Z"
+        tools.redo.toolTip = history.redoTitle + "  ⇧⌘Z"
+        tools.undo.setAccessibilityLabel(history.undoTitle)
+        tools.redo.setAccessibilityLabel(history.redoTitle)
+        tools.showsExtraction = selectedArchive != nil
+        tools.extract.isEnabled = !busy && pane.loadError == nil
+        if ui.split {
+            pane.header.show(pane, active: true, other: ui.other, busy: busy)
+            ui.other.header.show(ui.other, active: false, other: pane, busy: busy)
+        }
         tools.new.isEnabled = writableLocation
         tools.cut.isEnabled = canAct
         tools.copy.isEnabled = canAct
@@ -349,8 +411,8 @@ final class ExplorerController: NSWindowController, NSWindowDelegate, NSSearchFi
         if busy || loading { bar.progress.startAnimation(nil) } else { bar.progress.stopAnimation(nil) }
         var text: String
         if busy { text = operationStatus }
-        else if loading { text = visit.searching ? "Searching…    |    \(browser.items.count) found    |    Esc to cancel" : "Loading folder…" }
-        else if loadError != nil { text = "Folder unavailable" }
+        else if loading { text = pane.stage + "…" + (visit.searching ? "    |    \(browser.items.count) found    |    Esc to cancel" : "") }
+        else if pane.loadError != nil { text = "Folder unavailable" }
         else if !folder {
             let count = Locations.volumes.count
             text = visit.folder == Locations.home ? "\(sidebar.pinned.count) pinned folders    |    " : ""
@@ -365,6 +427,7 @@ final class ExplorerController: NSWindowController, NSWindowDelegate, NSSearchFi
                 if !bytes.isEmpty { text += "    " + ByteCountFormatter.string(fromByteCount: bytes.reduce(0, +), countStyle: .file) }
             }
         }
+        if visit.inArchive { text += "    |    Read-only archive" }
         bar.status.stringValue = text
     }
 }

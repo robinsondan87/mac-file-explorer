@@ -45,6 +45,13 @@ enum Icons {
         "Projects": ("chevron.left.forwardslash.chevron.right", 0x4657a8)
     ]
     static func image(_ url: URL, size: CGFloat) -> NSImage {
+        if let archive = url.archive {
+            if archive.path.isEmpty { return symbol("doc.zipper", color: Palette.accent, size: size * 0.85) }
+            if archive.folder { return folder(size) }
+            let image = NSWorkspace.shared.icon(for: UTType(filenameExtension: url.pathExtension) ?? .data)
+            image.size = NSSize(width: size, height: size)
+            return image
+        }
         if url == Locations.home { return symbol("house.fill", color: .systemBlue, size: size * 0.87) }
         if url == Locations.computer { return symbol("desktopcomputer", color: .systemBlue, size: size * 0.85) }
         if url.path == "/" || url.deletingLastPathComponent().path == "/Volumes" {

@@ -5,7 +5,8 @@ let package = Package(
     name: "FileExplorer",
     platforms: [.macOS(.v14)],
     targets: [
-        .executableTarget(name: "Explorer"),
+        .systemLibrary(name: "CArchive"),
+        .executableTarget(name: "Explorer", dependencies: ["CArchive"]),
         .testTarget(name: "ExplorerTests", dependencies: ["Explorer"])
     ]
 )

@@ -26,42 +26,24 @@ enum FileClipboard {
     }
 }
 
-struct RestorePoint {
-    let original: URL
-    let current: URL
-    let device: dev_t
-    let inode: ino_t
-    init?(_ from: URL, _ to: URL) {
-        var info = stat()
-        guard from.path.utf8.elementsEqual(to.path.utf8) == false, lstat(to.path, &info) == 0 else { return nil }
-        original = from
-        current = to
-        device = info.st_dev
-        inode = info.st_ino
-    }
-    func restore() throws -> URL {
-        var info = stat()
-        guard lstat(current.path, &info) == 0, info.st_dev == device, info.st_ino == inode else {
-            throw CocoaError(.fileNoSuchFile, userInfo: [NSURLErrorKey: current])
-        }
-        try Files.moveExclusive(current, to: original)
-        return original
-    }
-}
-
 // Edit commands must remain local to the text field inside a modal alert.
 private final class NameField: NSTextField {
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         let flags = event.modifierFlags.intersection([.command, .control, .option, .shift])
-        guard flags == .command || flags == .control, let editor = currentEditor() else {
-            return super.performKeyEquivalent(with: event)
+        guard let editor = currentEditor() else { return super.performKeyEquivalent(with: event) }
+        let key = event.charactersIgnoringModifiers?.lowercased()
+        if (flags == [.command, .shift] || flags == [.control, .shift]) && key == "z" {
+            editor.undoManager?.redo()
+            return true
         }
-        switch event.charactersIgnoringModifiers?.lowercased() {
+        guard flags == .command || flags == .control else { return super.performKeyEquivalent(with: event) }
+        switch key {
         case "a": editor.selectAll(nil)
         case "c": editor.copy(nil)
         case "x": editor.cut(nil)
         case "v": editor.paste(nil)
         case "z": editor.undoManager?.undo()
+        case "y": editor.undoManager?.redo()
         default: return super.performKeyEquivalent(with: event)
         }
         return true
@@ -78,7 +60,7 @@ extension ExplorerController {
     }
 
     func editName(_ item: FileItem? = nil, folder: Bool = true) {
-        guard !busy, item != nil || writableLocation else { return }
+        guard !busy, item?.url.isFileURL ?? writableLocation else { return }
         let target = visit.folder
         let dialog = NSAlert()
         dialog.messageText = item != nil ? "Rename" : folder ? "New folder" : "New text document"
@@ -103,66 +85,81 @@ extension ExplorerController {
             if let item {
                 if name.utf8.elementsEqual(item.name.utf8) { return }
                 url = try Files.rename(item.url, to: name)
-                undoBatch = [RestorePoint(item.url, url)].compactMap { $0 }
-                if sidebar.isPinned(item.url) {
-                    sidebar.togglePin(item.url)
-                    sidebar.togglePin(url)
+                if let change = RestorePoint(item.url, url) {
+                    history.record([change], title: "Rename")
+                    updateLocations([change])
                 }
             } else {
                 url = try folder ? Files.createFolder(in: target, name: name) : Files.createFile(in: target, name: name)
-                undoBatch = []
+                history.recordCreated([url], title: folder ? "New Folder" : "New Text Document")
             }
             tab.current.selection = [url]
-            refresh()
+            refresh(allPanes: true)
             focus()
         } catch { alert("Couldn’t save “" + name + "”", error.localizedDescription) }
     }
 
     func compressSelection() {
         let urls = selected.map(\.url)
-        guard writableLocation, let first = urls.first else { return }
-        performBatch("Compressing", inputs: [first], recordUndo: false) { _ in try Files.compress(urls) }
+        guard writableLocation, let first = urls.first, urls.allSatisfy(\.isFileURL) else { return }
+        performBatch("Compressing", inputs: [first], title: "Compress") { _, _ in
+            let result = try Files.compress(urls)
+            return (result, .created(result))
+        }
     }
 
     func trashSelected() {
-        let urls = Files.topLevel(selected.map(\.url))
-        guard !urls.isEmpty, !busy else { return }
+        let selection = selected.map(\.url)
+        guard !selection.isEmpty, !busy, selection.allSatisfy(\.isFileURL) else { return }
+        let urls = Files.topLevel(selection)
         let dialog = NSAlert()
         dialog.messageText = urls.count == 1 ? "Move “\(urls[0].lastPathComponent)” to the Trash?" : "Move \(urls.count) items to the Trash?"
         dialog.informativeText = "You can recover them from the Trash."
         dialog.addButton(withTitle: "Move to Trash")
         dialog.addButton(withTitle: "Cancel")
         guard dialog.runModal() == .alertFirstButtonReturn else { return }
-        performBatch("Moving to Trash", inputs: urls, recordUndo: true) { try Files.trash($0) }
+        performBatch("Moving to Trash", inputs: urls, title: "Move to Trash") { _, url in
+            let result = try Files.trash(url)
+            return (result, .trashed(url, result))
+        }
     }
 
     func transfer(_ urls: [URL], to folder: URL, move: Bool, pasteboard: Int? = nil) {
-        guard !urls.isEmpty, !busy, folder.isFileURL else { return }
-        performBatch(move ? "Moving" : "Copying", inputs: Files.topLevel(urls), recordUndo: move, pasteboard: pasteboard) { url in
-            try Files.transfer(url, to: folder, move: move, keepBoth: true)
+        guard !urls.isEmpty, !busy, folder.isFileURL, urls.allSatisfy(\.isFileURL) else { return }
+        performBatch(move ? "Moving" : "Copying", inputs: Files.topLevel(urls), title: move ? "Move" : "Copy",
+                     pasteboard: pasteboard) { _, url in
+            let result = try Files.transfer(url, to: folder, move: move, keepBoth: true)
+            return (result, move ? RestorePoint(url, result) : .created(result))
         }
     }
 
-    func undo() {
-        guard !busy, !undoBatch.isEmpty else { return }
-        let batch = Array(undoBatch.reversed())
-        performBatch("Restoring", inputs: batch.map(\.current), recordUndo: false, restoring: true) { item in
-            guard let point = batch.first(where: { $0.current == item }) else { throw CocoaError(.fileNoSuchFile) }
-            return try point.restore()
+    func undo() { replay(.undo) }
+    func redo() { replay(.redo) }
+
+    private func replay(_ direction: FileHistory.Direction) {
+        guard !busy, let batch = history.next(direction) else { return }
+        let verb = direction == .undo ? "Undoing" : "Redoing"
+        performBatch(verb, inputs: batch.points.map(\.current), title: batch.title, replay: direction) { index, _ in
+            let point = batch.points[index]
+            let result = try point.restore()
+            return (result, point.inverse(at: result))
         }
     }
 
-    private func performBatch(_ verb: String, inputs: [URL], recordUndo: Bool,
-                              pasteboard: Int? = nil, restoring: Bool = false, operation: @escaping (URL) throws -> URL) {
+    /// A successful operation returns the actual path and its inverse. Collect
+    /// these together off the main thread, including metadata for copied trees.
+    private func performBatch(_ verb: String, inputs: [URL], title: String,
+                              pasteboard: Int? = nil, replay: FileHistory.Direction? = nil,
+                              operation: @escaping (Int, URL) throws -> (URL, RestorePoint?)) {
         guard !busy else { return }
         busy = true
-        let originalTab = tab
+        let visible = visiblePanes.map { ($0.tab, $0.visit.folder) }
         operationStatus = "\(verb) \(inputs.count) item" + (inputs.count == 1 ? "…" : "s…")
         updateUI()
         DispatchQueue.global(qos: .userInitiated).async {
             var errors: [String] = []
             var changes: [RestorePoint] = []
-            var failed: [URL] = []
+            var failed: [Int] = []
             var outputs: [URL] = []
             for (i, url) in inputs.enumerated() {
                 if inputs.count > 1, i % max(1, inputs.count / 100) == 0 {
@@ -171,48 +168,88 @@ extension ExplorerController {
                     }
                 }
                 do {
-                    let result = try operation(url)
+                    let (result, inverse) = try operation(i, url)
                     outputs.append(result)
-                    if recordUndo, let restore = RestorePoint(url, result) { changes.append(restore) }
+                    if let inverse { changes.append(inverse) }
                 } catch {
-                    failed.append(url)
+                    failed.append(i)
                     errors.append(url.lastPathComponent + " · " + error.localizedDescription)
                 }
             }
             DispatchQueue.main.async { [outputs, errors, changes, failed] in
-                self.busy = false
-                if restoring {
-                    let retry = Set(failed)
-                    self.undoBatch.removeAll { !retry.contains($0.current) }
-                } else if !outputs.isEmpty { self.undoBatch = changes }
-                if let pasteboard { FileClipboard.finishMove(pasteboard, retry: failed) }
-                if originalTab === self.tab && !outputs.isEmpty {
-                    self.tab.current.selection = outputs.filter {
-                        $0.deletingLastPathComponent().path == self.visit.folder.path
-                    }
+                if let replay, let batch = self.history.next(replay) {
+                    let retry = errors.isEmpty || self.keepForRetry(errors) ? failed.map { batch.points[$0] } : []
+                    self.history.finish(replay, inverses: changes, retry: retry)
+                } else {
+                    self.history.record(changes, title: title)
                 }
-                self.refresh()
+                self.busy = false
+                self.updateLocations(changes)
+                if let pasteboard { FileClipboard.finishMove(pasteboard, retry: failed.map { inputs[$0] }) }
+                for (tab, folder) in visible where folder.isFileURL && tab.current.folder == folder && !tab.current.searching {
+                    let created = outputs.filter { $0.deletingLastPathComponent().path == folder.path }
+                    if !created.isEmpty { tab.current.selection = created }
+                }
+                self.refresh(allPanes: true)
                 self.updateClipboard()
-                if !errors.isEmpty {
+                if replay == nil && !errors.isEmpty {
                     self.alert("Couldn’t finish \(errors.count) of \(inputs.count) items", errors.prefix(6).joined(separator: "\n"))
                 }
             }
         }
     }
 
+    /// A missing file or occupied name can sometimes be fixed. Let the user
+    /// skip a failed step when it would otherwise block all earlier history.
+    private func keepForRetry(_ errors: [String]) -> Bool {
+        let dialog = NSAlert()
+        dialog.messageText = "Couldn’t restore \(errors.count) " + (errors.count == 1 ? "item" : "items")
+        dialog.informativeText = errors.prefix(6).joined(separator: "\n")
+            + "\n\nKeep the failed changes in history to try again, or skip them to continue."
+        dialog.addButton(withTitle: "Keep in History")
+        dialog.addButton(withTitle: "Skip Failed Items")
+        return dialog.runModal() == .alertFirstButtonReturn
+    }
+
+    private func updateLocations(_ changes: [RestorePoint]) {
+        let moves = changes.compactMap(\.relocation)
+        guard !moves.isEmpty else { return }
+        func relocated(_ url: URL) -> URL {
+            guard url.isFileURL else { return url }
+            for (from, to) in moves {
+                if url.path == from.path { return to }
+                if url.path.hasPrefix(from.path + "/") {
+                    let parts = url.pathComponents.dropFirst(from.pathComponents.count)
+                    return to.appendingPathComponent(parts.joined(separator: "/"), isDirectory: url.hasDirectoryPath)
+                }
+            }
+            return url
+        }
+        let previous = recent
+        let updated = previous.map(relocated)
+        if previous != updated { recent = updated }
+        for pin in sidebar.pinned {
+            let next = relocated(pin)
+            guard next.path != pin.path else { continue }
+            sidebar.togglePin(pin)
+            if !sidebar.isPinned(next) { sidebar.togglePin(next) }
+        }
+    }
+
     func updateClipboard() {
-        browser.cutURLs = Set(FileClipboard.cutURLs)
+        let cut = Set(FileClipboard.cutURLs)
+        for browser in allBrowsers { browser.cutURLs = cut }
         tools.paste.isEnabled = writableLocation && FileClipboard.canPaste
     }
     func copy(_ move: Bool) {
         let urls = selected.map(\.url)
-        guard !urls.isEmpty, !busy else { return }
+        guard !urls.isEmpty, !busy, urls.allSatisfy(\.isFileURL) else { return }
         FileClipboard.write(urls, move: move)
         updateClipboard()
     }
     func copyPath() {
         let urls = selected.isEmpty ? [visit.folder] : selected.map(\.url)
-        guard urls.first?.isFileURL == true else { return }
+        guard urls.allSatisfy(\.isFileURL) else { return }
         let board = FileClipboard.pasteboard
         board.clearContents()
         board.setString(urls.map(\.path).joined(separator: "\n"), forType: .string)
@@ -234,7 +271,7 @@ extension ExplorerController {
         if let size = item.size {
             lines.append(ByteCountFormatter.string(fromByteCount: size, countStyle: .file) + " (\(size.formatted()) bytes)")
         }
-        if let info = try? item.url.resourceValues(forKeys: [.creationDateKey, .isWritableKey]) {
+        if item.url.isFileURL, let info = try? item.url.resourceValues(forKeys: [.creationDateKey, .isWritableKey]) {
             if let created = info.creationDate { lines.append("Created " + created.formatted()) }
             if let modified = item.modified { lines.append("Modified " + modified.formatted()) }
             if let writable = info.isWritable { lines.append(writable ? "Read and write" : "Read only") }
@@ -245,7 +282,7 @@ extension ExplorerController {
         if dialog.runModal() == .alertSecondButtonReturn { copyPath() }
     }
     func share() {
-        guard !selected.isEmpty else { return }
+        guard !selected.isEmpty, selected.allSatisfy({ $0.url.isFileURL }) else { return }
         NSSharingServicePicker(items: selected.map(\.url)).show(relativeTo: tools.share.bounds, of: tools.share, preferredEdge: .minY)
     }
 }

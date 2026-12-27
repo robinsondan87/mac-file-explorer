@@ -58,14 +58,22 @@ enum Files {
                        progress: (([FileItem]) -> Void)? = nil, cancelled: () -> Bool) throws -> [FileItem] {
         let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, limit > 0, !cancelled() else { return [] }
-        let match: NSPredicate
+        let predicate = namePredicate(text)
+        return try search(folder, hidden: hidden, limit: limit, matching: {
+            predicate.evaluate(with: $0.lastPathComponent)
+        }, progress: progress, cancelled: cancelled)
+    }
+
+    static func namePredicate(_ text: String) -> NSPredicate {
         if text.contains("*") || text.contains("?") {
             // LIKE treats a trailing backslash as an invalid escape.
-            match = NSPredicate(format: "SELF LIKE[cd] %@", text.replacingOccurrences(of: "\\", with: "\\\\"))
-        } else {
-            match = NSPredicate(format: "SELF CONTAINS[cd] %@", text)
+            return NSPredicate(format: "SELF LIKE[cd] %@", text.replacingOccurrences(of: "\\", with: "\\\\"))
         }
+        return NSPredicate(format: "SELF CONTAINS[cd] %@", text)
+    }
 
+    static func search(_ folder: URL, hidden: Bool, limit: Int, matching: (URL) -> Bool,
+                       progress: (([FileItem]) -> Void)?, cancelled: () -> Bool) throws -> [FileItem] {
         // NSDirectoryEnumerator doesn't descend into symlinks. Only resolve
         // the explicitly opened root, and skip unreadable subdirectories.
         var options: FileManager.DirectoryEnumerationOptions = [.skipsPackageDescendants]
@@ -84,7 +92,7 @@ enum Files {
         var lastUpdate = Date.distantPast
         while results.count < limit, !cancelled(), let child = iterator.nextObject() as? URL {
             started = true
-            guard match.evaluate(with: child.lastPathComponent) else { continue }
+            guard matching(child) else { continue }
             let relative = child.pathComponents.suffix(iterator.level).joined(separator: "/")
             let path = folder.appendingPathComponent(relative, isDirectory: child.hasDirectoryPath)
             if let entry = try? describe(child, as: path) {

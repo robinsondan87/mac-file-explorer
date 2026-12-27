@@ -2,6 +2,10 @@ import AppKit
 
 extension ExplorerController {
     func setUpCommands() {
+        tools.undo.handler = { [weak self] in self?.undo() }
+        tools.redo.handler = { [weak self] in self?.redo() }
+        tools.split.handler = { [weak self] in self?.toggleSplit() }
+        tools.extract.handler = { [weak self] in guard let self else { return }; extractionMenu().below(tools.extract) }
         tools.new.handler = { [weak self] in guard let self else { return }; newMenu().below(tools.new) }
         tools.cut.handler = { [weak self] in self?.copy(true) }
         tools.copy.handler = { [weak self] in self?.copy(false) }
@@ -44,7 +48,7 @@ extension ExplorerController {
     func toggleHidden() {
         hidden.toggle()
         UserDefaults.standard.set(hidden, forKey: "showHidden")
-        refresh()
+        refresh(allPanes: true)
     }
     func openSelection() {
         guard let first = selected.first else { return }
@@ -89,6 +93,8 @@ extension ExplorerController {
                 self.ui.showSidebar.toggle()
                 UserDefaults.standard.set(!self.ui.showSidebar, forKey: "hideSidebar")
             },
+            ActionItem("Dual panes", key: "s", modifiers: [.command, .shift], checked: ui.split) { self.toggleSplit() },
+            ActionItem("Switch pane", enabled: ui.split) { self.activate(self.ui.other) },
             ActionItem("Preview pane", key: "p", modifiers: .option, enabled: folder, checked: ui.inspecting) { self.togglePreview() }
         ])
     }
@@ -101,17 +107,19 @@ extension ExplorerController {
             ActionItem(pinned ? "Unpin from Quick access" : "Pin to Quick access", icon: pinned ? "pin.slash" : "pin",
                        enabled: url.isFileURL) { self.sidebar.togglePin(url) },
             .separator(),
-            ActionItem("Undo move or rename", icon: "arrow.uturn.backward", key: "z", enabled: !undoBatch.isEmpty && !busy) { self.undo() },
+            ActionItem(history.undoTitle, icon: "arrow.uturn.backward", key: "z", enabled: history.canUndo && !busy) { self.undo() },
+            ActionItem(history.redoTitle, icon: "arrow.uturn.forward", key: "z", modifiers: [.command, .shift], enabled: history.canRedo && !busy) { self.redo() },
             ActionItem("Select all", icon: "checkmark.square", key: "a", enabled: !visit.overview) { self.browser.selectAllFiles() },
             ActionItem("Compress to ZIP file", icon: "doc.zipper", enabled: writableLocation && !selected.isEmpty) { self.compressSelection() },
-            ActionItem("Copy as path", icon: "link", enabled: !visit.overview) { self.copyPath() },
-            ActionItem("Properties", icon: "info.circle", key: "i", enabled: selected.count == 1) { self.properties() },
+            ActionItem("Copy as path", icon: "link", enabled: !visit.overview && !visit.inArchive) { self.copyPath() },
+            ActionItem("Properties", icon: "info.circle", key: "i", enabled: selected.count == 1 && !visit.inArchive) { self.properties() },
             ActionItem("Show in Finder", icon: "magnifyingglass", enabled: visit.folder.isFileURL) {
                 NSWorkspace.shared.activateFileViewerSelecting(self.selected.isEmpty ? [self.visit.folder] : self.selected.map(\.url))
             }
         ])
     }
     func contextMenu() -> NSMenu {
+        if visit.inArchive { return archiveMenu() }
         let items = selected
         if items.isEmpty {
             let menu = newMenu()
@@ -129,10 +137,25 @@ extension ExplorerController {
         let url = items[0].url
         if one && items[0].isFolder {
             menu.addItem(ActionItem("Open in new tab", icon: "plus.square") { self.newTab(url) })
+            menu.addItem(ActionItem("Open in other pane", icon: "rectangle.split.2x1") { self.openOpposite(url) })
             let pin = sidebar.isPinned(url)
             menu.addItem(ActionItem(pin ? "Unpin from Quick access" : "Pin to Quick access", icon: pin ? "pin.slash" : "pin") {
                 self.sidebar.togglePin(url)
             })
+        }
+        if ui.split {
+            menu.addItem(ActionItem("Copy to other pane", icon: "square.on.square", enabled: pane.header.copyAcross.isEnabled) {
+                self.sendAcross(move: false)
+            })
+            menu.addItem(ActionItem("Move to other pane", icon: "arrow.left.arrow.right", enabled: pane.header.moveAcross.isEnabled) {
+                self.sendAcross(move: true)
+            })
+        }
+        if let archive = selectedArchive {
+            menu.addItem(ActionItem("Open in other pane", icon: "rectangle.split.2x1") {
+                self.openOpposite(ArchiveLocation(source: archive).url)
+            })
+            menu.addItem(ActionItem("Extract all…", icon: "doc.zipper", enabled: !busy) { self.chooseExtractionFolder(all: true) })
         }
         if one && visit.searching {
             menu.addItem(ActionItem("Open file location", icon: "folder") { self.navigate(url.deletingLastPathComponent(), selecting: [url]) })
@@ -167,7 +190,7 @@ extension ExplorerController {
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
-        panel.directoryURL = visit.scope
+        panel.directoryURL = visit.folder.archive?.source.deletingLastPathComponent() ?? visit.scope
         panel.prompt = "Open"
         if panel.runModal() == .OK, let url = panel.url { navigate(url) }
     }
@@ -190,7 +213,7 @@ extension ExplorerController {
             case "2": displayGrid(false)
             case "[": back()
             case "]": forward()
-            case "a", "c", "v", "x", "z": editCommand(key)
+            case "a", "c", "v", "x", "z", "y": editCommand(key)
             case "i": properties()
             default:
                 if code == 48 { chooseTab((index+1)%tabs.count) }
@@ -203,6 +226,8 @@ extension ExplorerController {
         }
         if flags == [.control, .shift] || flags == [.command, .shift] {
             switch code {
+            case 6: editCommand("y")
+            case 1: toggleSplit()
             case 18: displayGrid(true, size: 128)
             case 19: displayGrid(true, size: 74)
             case 20: displayGrid(true, size: 48)
@@ -230,6 +255,9 @@ extension ExplorerController {
         }
         guard flags.isEmpty, !editing else { return false }
         switch code {
+        case 48, 97:
+            guard ui.split else { return false }
+            activate(ui.other)
         case 120: rename() // F2
         case 99: find() // F3
         case 118: nav.address.edit() // F4
@@ -257,6 +285,7 @@ extension ExplorerController {
             case "v": text.paste(nil)
             case "a": text.selectAll(nil)
             case "z": text.undoManager?.undo()
+            case "y": text.undoManager?.redo()
             default: break
             }
             return
@@ -267,6 +296,7 @@ extension ExplorerController {
         case "v": paste()
         case "a": if !visit.overview { browser.selectAllFiles() }
         case "z": undo()
+        case "y": redo()
         default: break
         }
     }

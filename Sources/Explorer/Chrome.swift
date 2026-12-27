@@ -48,7 +48,7 @@ final class TabStrip: Panel {
         var x: CGFloat = 88
         for i in start..<(start+count) {
             let visit = tabs[i].current
-            let button = TabButton(visit.title, tip: visit.folder.isFileURL ? visit.folder.path : visit.title) { [weak self] in self?.choose?(i) }
+            let button = TabButton(visit.title, tip: Locations.displayPath(visit.folder)) { [weak self] in self?.choose?(i) }
             button.image = visit.searching ? Icons.symbol("magnifyingglass", color: Palette.accent, size: 15)
                 : Icons.image(visit.folder, size: 18)
             button.active = index == i
@@ -161,13 +161,20 @@ final class AddressBar: Panel, NSTextFieldDelegate {
             }
             trail.addSubview(arrow)
             x += 18
-            let button = ToolButton(Locations.title(url), tip: url.isFileURL ? url.path : Locations.title(url)) { [weak self] in self?.onNavigate?(url) }
+            let button = ToolButton(Locations.title(url), tip: Locations.displayPath(url)) { [weak self] in self?.onNavigate?(url) }
             button.frame = NSRect(x: x, y: 4, width: width, height: 26)
             trail.addSubview(button)
             x += width
         }
     }
     nonisolated static func siblings(of url: URL, hidden: Bool) throws -> [URL] {
+        if let virtual = url.archive {
+            if let parent = virtual.parent.archive {
+                return try parent.items(hidden: hidden).filter(\.isFolder).map(\.url)
+                    .sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
+            }
+            return [url] + (try Files.list(virtual.parent, hidden: hidden)).filter(\.isFolder).map(\.url)
+        }
         guard url.isFileURL, let parent = Locations.parent(url) else {
             return [Locations.home, Locations.computer, Locations.user]
         }
@@ -224,8 +231,10 @@ final class AddressBar: Panel, NSTextFieldDelegate {
         let split = slash.location == NSNotFound ? 0 : NSMaxRange(slash)
         let prefix = raw.substring(to: split), fragment = raw.substring(from: split)
         guard let parent = Locations.resolve(prefix.isEmpty ? "." : prefix, relativeTo: base),
-              parent.isFileURL else { return [] }
-        return try Files.list(parent, hidden: hidden || fragment.hasPrefix("."))
+              parent.isFileURL || parent.archive != nil else { return [] }
+        let showAll = hidden || fragment.hasPrefix(".")
+        let items = try parent.archive?.items(hidden: showAll) ?? Files.list(parent, hidden: showAll)
+        return items
             .filter { fragment.isEmpty || $0.name.range(of: fragment, options: [.anchored, .caseInsensitive, .diacriticInsensitive]) != nil }
             .sorted {
                 if $0.isFolder != $1.isFolder { return $0.isFolder }
@@ -268,7 +277,7 @@ final class AddressBar: Panel, NSTextFieldDelegate {
         trail.isHidden = true
         editor.isHidden = false
         border = Palette.accent
-        editor.stringValue = location.isFileURL ? location.path : Locations.title(location)
+        editor.stringValue = Locations.displayPath(location)
         editor.selectText(nil)
     }
     func finish() {
@@ -328,8 +337,8 @@ final class NavigationBar: Panel {
         search.focusRingType = .none
         search.font = .systemFont(ofSize: 13)
         search.sendsWholeSearchString = true
-        search.setAccessibilityLabel("Search by name. Press Return to search subfolders.")
-        search.toolTip = "Search this folder and subfolders  ⌘F"
+        search.setAccessibilityLabel("Search files and contents. Press Return to search subfolders.")
+        search.toolTip = "Search names and indexed contents. Try name:report, ext:pdf or content:invoice.  ⌘F"
     }
     required init?(coder: NSCoder) { fatalError() }
     override func layout() {
@@ -352,6 +361,11 @@ final class CommandBar: Panel {
     let sort = ToolButton("Sort", icon: "arrow.up.arrow.down", menu: true)
     let view = ToolButton("View", icon: "list.bullet", menu: true)
     let more = ToolButton("", tip: "More options")
+    let split = ToolButton("Split", icon: "rectangle.split.2x1", tip: "Toggle dual panes  ⇧⌘S")
+    let extract = ToolButton("Extract", icon: "doc.zipper", tip: "Extract archive", menu: true)
+    let undo = ToolButton("", icon: "arrow.uturn.backward", tip: "Undo  ⌘Z", size: 14)
+    let redo = ToolButton("", icon: "arrow.uturn.forward", tip: "Redo  ⇧⌘Z", size: 14)
+    var showsExtraction = false { didSet { needsLayout = true } }
     let preview = ToolButton("Preview", icon: "sidebar.right", tip: "Preview pane  ⌥P")
 
     override init(frame: NSRect) {
@@ -378,11 +392,33 @@ final class CommandBar: Panel {
         place(view, 89)
         sep()
         place(more, 34)
-        addSubview(preview)
+        [undo, redo, extract, split, preview].forEach(addSubview)
+        extract.isHidden = true
     }
     required init?(coder: NSCoder) { fatalError() }
     override func layout() {
         super.layout()
-        preview.frame = NSRect(x: bounds.width-107, y: 6, width: 96, height: 32)
+        let w = bounds.width
+        let compact = w < 875
+        let previewWidth: CGFloat = compact ? 36 : 96
+        let splitWidth: CGFloat = compact ? 36 : 78
+        preview.title = compact ? "" : "Preview"
+        split.title = compact ? "" : "Split"
+        preview.frame = NSRect(x: w-previewWidth-10, y: 6, width: previewWidth, height: 32)
+        split.frame = NSRect(x: preview.frame.minX-splitWidth-4, y: 6, width: splitWidth, height: 32)
+        var x = more.frame.maxX+8
+        let room = split.frame.minX - x
+        let showHistory = room >= (showsExtraction ? 180 : 78)
+        undo.isHidden = !showHistory
+        redo.isHidden = !showHistory
+        if showHistory {
+            undo.frame = NSRect(x: x, y: 6, width: 33, height: 32)
+            redo.frame = NSRect(x: x+36, y: 6, width: 33, height: 32)
+            x += 74
+        }
+        extract.isHidden = !showsExtraction
+        extract.title = split.frame.minX - x < 102 ? "" : "Extract"
+        extract.chevron = !extract.title.isEmpty
+        extract.frame = NSRect(x: x, y: 6, width: extract.title.isEmpty ? 36 : 100, height: 32)
     }
 }

@@ -23,7 +23,12 @@ enum Locations {
         return url.lastPathComponent
     }
 
+    static func displayPath(_ url: URL) -> String {
+        url.isFileURL || url.scheme == "archive" ? url.path : title(url)
+    }
+
     static func parent(_ url: URL) -> URL? {
+        if let archive = url.archive { return archive.parent }
         if url == home { return nil }
         if url == computer { return home }
         if url.path == "/" || url.deletingLastPathComponent().path == "/Volumes" { return computer }
@@ -33,7 +38,7 @@ enum Locations {
     static func ancestors(of url: URL) -> [URL] {
         var result = [url]
         var current = url
-        while current.isFileURL, let higher = parent(current), higher != current {
+        while current.isFileURL || current.scheme == "archive", let higher = parent(current), higher != current {
             result.append(higher)
             current = higher
         }
@@ -50,8 +55,12 @@ enum Locations {
         if raw.lowercased() == "home" { return home }
         if raw.hasPrefix("file://"), let url = URL(string: raw), url.isFileURL { return url.standardizedFileURL }
         let path = (raw as NSString).expandingTildeInPath
-        let absolute = path.hasPrefix("/") ? path : (base.isFileURL ? base : user).appendingPathComponent(path).path
-        return URL(fileURLWithPath: absolute).standardizedFileURL
+        let directory = base.isFileURL || base.scheme == "archive" ? base : user
+        let absolute = path.hasPrefix("/") ? path : (directory.path as NSString).appendingPathComponent(path)
+        let result = URL(fileURLWithPath: absolute).standardizedFileURL
+        if result.pathComponents.contains(where: { $0.contains(".") }),
+           let virtual = ArchiveLocation.resolve(result.path) { return virtual }
+        return result
     }
 }
 
@@ -59,9 +68,10 @@ struct Visit: Equatable {
     let folder: URL
     var query = ""
     var selection: [URL] = []
-    var scope: URL { folder.isFileURL ? folder : Locations.user }
+    var inArchive: Bool { folder.scheme == "archive" }
+    var scope: URL { folder.isFileURL || inArchive ? folder : Locations.user }
     var searching: Bool { !query.isEmpty }
-    var overview: Bool { !searching && !folder.isFileURL }
+    var overview: Bool { !searching && !folder.isFileURL && !inArchive }
     var title: String { searching ? "Search · " + query : Locations.title(folder) }
 }
 

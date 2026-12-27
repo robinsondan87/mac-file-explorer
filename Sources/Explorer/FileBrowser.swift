@@ -15,6 +15,27 @@ final class FileBrowser: NSView {
     private let tableScroll = NSScrollView()
     private let gridScroll = NSScrollView()
     private var updating = false
+    private var lastWidth: CGFloat = -1
+
+    override func layout() {
+        super.layout()
+        // Keep names and sizes visible when two panes share a narrow window.
+        let width = tableScroll.contentSize.width
+        guard width > 0, width != lastWidth else { return }
+        lastWidth = width
+        let columns = table.tableColumns
+        let searching = !columns[4].isHidden
+        for (index, threshold) in [(1, searching ? 700 : 455), (2, searching ? 860 : 635), (3, 235)] {
+            let column = table.tableColumns[index]
+            let hide = width < CGFloat(threshold)
+            if column.isHidden != hide { column.isHidden = hide }
+        }
+        // AppKit resizes the first column before it hides the optional columns.
+        // Recompute it from the final visible set so the right edge stays in view.
+        let fixed = columns.dropFirst().filter { !$0.isHidden }.reduce(0) { $0 + $1.width }
+        columns[0].minWidth = width < 270 ? 130 : 170
+        columns[0].width = max(columns[0].minWidth, floor(width - fixed))
+    }
     private(set) var items: [FileItem] = []
     private(set) var sortKey = "name"
     private(set) var ascending = true
@@ -62,7 +83,7 @@ final class FileBrowser: NSView {
         table.intercellSpacing = .zero
         table.usesAutomaticRowHeights = false
         table.allowsColumnReordering = false
-        table.columnAutoresizingStyle = .firstColumnOnlyAutoresizingStyle
+        table.columnAutoresizingStyle = .noColumnAutoresizing
         table.allowsMultipleSelection = true
         table.allowsEmptySelection = true
         table.focusRingType = .none
@@ -118,6 +139,8 @@ final class FileBrowser: NSView {
         updating = true
         if let pathColumn = table.tableColumns.last, pathColumn.isHidden == search {
             pathColumn.isHidden = !search
+            lastWidth = -1
+            needsLayout = true
             if !search && sortKey == "path" { sort(by: "name", ascending: true) }
         }
         self.items = items.sorted(by: precedes)
@@ -178,7 +201,7 @@ final class FileBrowser: NSView {
     }
 
     func sort(by key: String, ascending: Bool) {
-        guard table.tableColumns.contains(where: { $0.identifier.rawValue == key && !$0.isHidden }) else { return }
+        guard table.tableColumns.contains(where: { $0.identifier.rawValue == key && (key != "path" || !$0.isHidden) }) else { return }
         table.sortDescriptors = [NSSortDescriptor(key: key, ascending: ascending)]
     }
 
@@ -257,7 +280,7 @@ extension FileBrowser: NSTableViewDataSource, NSTableViewDelegate {
     }
 
     func tableView(_ tableView: NSTableView, pasteboardWriterForRow row: Int) -> NSPasteboardWriting? {
-        items[row].url as NSURL
+        items[row].url.isFileURL ? items[row].url as NSURL : nil
     }
 
     func tableView(_ tableView: NSTableView, validateDrop info: NSDraggingInfo, proposedRow: Int,
@@ -375,7 +398,7 @@ private final class DetailsCell: NSTableCellView {
             imageView?.alphaValue = cut || item.isHidden ? 0.48 : 1
         }
         textField?.stringValue = value
-        toolTip = value
+        toolTip = identifier?.rawValue == "name" ? Locations.displayPath(item.url) : value
     }
 
     override func layout() {

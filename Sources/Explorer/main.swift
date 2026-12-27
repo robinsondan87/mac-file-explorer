@@ -73,6 +73,9 @@ final class ExplorerApp: NSObject, NSApplicationDelegate {
             command("New Folder…", "n", [.command, .shift]) { $0.editName() },
             command("New Text Document…") { $0.editName(nil, folder: false) },
             .separator(),
+            command("Extract All…") { $0.chooseExtractionFolder(all: true) },
+            command("Copy to Other Pane") { $0.sendAcross(move: false) },
+            command("Move to Other Pane") { $0.sendAcross(move: true) },
             command("Rename…") { $0.rename() },
             command("Properties", "i") { $0.properties() },
             command("Move to Trash…", "\u{8}") { $0.trashSelected() },
@@ -82,6 +85,7 @@ final class ExplorerApp: NSObject, NSApplicationDelegate {
         ])
         _ = submenu("Edit", [
             command("Undo", "z") { $0.editCommand("z") },
+            command("Redo", "z", [.command, .shift]) { $0.editCommand("y") },
             .separator(),
             command("Cut", "x") { $0.editCommand("x") },
             command("Copy", "c") { $0.editCommand("c") },
@@ -94,6 +98,8 @@ final class ExplorerApp: NSObject, NSApplicationDelegate {
         _ = submenu("View", [
             command("Large Icons", "1") { $0.displayGrid(true) },
             command("Details", "2") { $0.displayGrid(false) },
+            command("Toggle Dual Panes", "s", [.command, .shift]) { $0.toggleSplit() },
+            command("Switch Pane") { $0.activate($0.ui.other) },
             command("Toggle Preview Pane", "p", .option) { $0.togglePreview() },
             command("Show Hidden Items", ".", [.command,.shift]) { $0.toggleHidden() },
             command("Refresh", "r") { $0.refresh() }

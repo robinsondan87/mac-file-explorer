@@ -129,7 +129,7 @@ extension FileBrowser: NSCollectionViewDataSource, NSCollectionViewDelegate {
     }
 
     func collectionView(_ collectionView: NSCollectionView, pasteboardWriterForItemAt indexPath: IndexPath) -> NSPasteboardWriting? {
-        items[indexPath.item].url as NSURL
+        items[indexPath.item].url.isFileURL ? items[indexPath.item].url as NSURL : nil
     }
 
     func collectionView(_ collectionView: NSCollectionView, validateDrop draggingInfo: NSDraggingInfo,
@@ -192,7 +192,7 @@ private final class FileTile: NSCollectionViewItem {
         imageView?.image = Icons.image(item.url, size: preset.iconFrame.height)
         imageView?.alphaValue = cut || item.isHidden ? 0.48 : 1
         updateSelection()
-        guard !item.isFolder, let type = UTType(filenameExtension: item.url.pathExtension),
+        guard item.url.isFileURL, !item.isFolder, let type = UTType(filenameExtension: item.url.pathExtension),
               type.conforms(to: .image) || type.conforms(to: .pdf) || type.conforms(to: .movie) else { return }
         let request = QLThumbnailGenerator.Request(fileAt: item.url, size: preset.iconFrame.size,
                                                   scale: NSScreen.main?.backingScaleFactor ?? 2,

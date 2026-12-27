@@ -1,8 +1,8 @@
 # Mac File Explorer
 
-A native macOS file manager for people who prefer the Windows 11 File Explorer layout. Browse a folder tree on the left, sort files on the right, and use Ctrl+X and Ctrl+V to move them between tabs.
+A native macOS file manager for people who prefer the Windows 11 File Explorer layout. Browse a folder tree on the left, sort files on the right, and use Ctrl+X and Ctrl+V to move them between tabs or panes.
 
-Built with Swift and AppKit. No third-party packages. File Explorer runs alongside Finder and leaves the desktop, Dock, default folder handler and system file dialogs alone.
+Built with Swift, AppKit, Spotlight and the system copy of libarchive. No extra packages to install. File Explorer runs alongside Finder and leaves the desktop, Dock, default folder handler and system file dialogs alone.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="Documentation/dark.png">
@@ -10,6 +10,17 @@ Built with Swift and AppKit. No third-party packages. File Explorer runs alongsi
 </picture>
 
 *The app in Details view with sample files. [Light mode](Documentation/details.png) · [Dark mode](Documentation/dark.png)*
+
+## New in 1.1
+
+- **Indexed search** finds names and document contents with Spotlight. Use `name:`, `ext:` or `content:` to narrow the results.
+- **Archive browsing** lets you open ZIP, 7z and TAR files like folders, preview a file and extract just what you need.
+- **Dual panes** put two locations side by side. Each side keeps its own tabs, selection, search, view and navigation history.
+- **Undo and redo** cover up to 50 file operations per window, including copies, moves, renames, Trash, new files and folders, ZIP creation and extraction.
+
+![A PDF selected inside a ZIP on the left, with the Design folder open on the right](Documentation/split.png)
+
+*Select a file on the left and click the overlapping squares above it to extract it into the folder on the right.*
 
 ## Build and install
 
@@ -29,14 +40,36 @@ To try it without installing, run `./Scripts/build.sh` and open `dist/File Explo
 
 - **Home** shows pinned folders, space on mounted drives and recent items opened here. Right-click a folder to pin it to Quick access. **This Mac** lists drives and common locations.
 - **Address bar** accepts paths such as `~/Downloads`, `../Photos` and local file URLs. Click a folder name to jump back to it. Click the arrow before a folder to choose one of its neighbours.
-- **Search** looks for filenames in the current folder and its subfolders. Press Return to start. Try `invoice`, `*.pdf` or `IMG_????.jpg`. Results appear progressively, up to 5,000 matches. Right-click a result to open its location. On Home and This Mac the search box names the user folder it will search.
+- **Split** opens a second pane. Select a folder first to open it on the new side, or right-click a folder and choose **Open in other pane**. Tab or F6 switches sides. The blue header marks the active side, which controls the address bar, tab strip, search box and preview. Drag the divider to resize. Use the overlapping squares to copy and the arrow to move. Toggle Split off and on to restore the other side.
 - **View** offers four icon sizes, Details, compact rows, a navigation pane, hidden items and a Quick Look preview pane. Click column headers to sort. Folders stay above files.
-- **Files** open with their default Mac apps. Right-click for Open with, Copy as path, Properties and Compress to ZIP file. Opening an archive uses the Mac's associated app.
+- **Files** open with their default Mac apps. Right-click for Open with, Copy as path, Properties and Compress to ZIP file. Supported archives open inside File Explorer. Choose **Open with** to use another app.
 - **Drag and drop** moves items on the same volume and copies across volumes. Hold Option to copy. On the Mac, Command-click adds to a selection and Shift-click selects a range.
+
+## Search
+
+Press Ctrl+F, enter a query and press Return. Results appear progressively, up to 5,000 matches. Esc cancels the search. Right-click a result to open its location. A search covers the current folder and subfolders. Home and This Mac search your user folder.
+
+| Query | Matches |
+| --- | --- |
+| `invoice` | Filenames and indexed document contents |
+| `name:invoice` | Filenames containing “invoice” |
+| `ext:pdf` or `*.pdf` | PDF filenames |
+| `IMG_????.jpg` | Four characters between `IMG_` and `.jpg` |
+| `content:"trip budget"` | Document contents containing the phrase |
+
+After querying Spotlight, the app checks filenames on disk for changes and unindexed locations. An explicit `content:` query also checks local UTF-8 text files up to 1 MiB, skipping cloud placeholders. Larger documents and other file types depend on Spotlight coverage. Searches skip inaccessible folders, package contents and linked subfolders.
+
+## Working with archives
+
+Open a ZIP, 7z, TAR, TAR.GZ, TAR.BZ2 or TAR.XZ file. Navigate with breadcrumbs, Back and Up, or type a path such as `~/Downloads/Photos.zip/July`. Search inside an archive by filename or extension. Space opens a preview using a temporary copy of the selected file, up to 64 MiB.
+
+Choose **Extract** to unpack everything or just the selection. In split view you can also use **Extract to other pane**. Existing files keep their names and new copies get a number. Browsing is read-only. Extract files before editing them or searching their contents.
+
+The reader rejects encrypted archives, links, special files and unsafe paths. It limits entries to 100,000 and expanded data to at most 16 GiB, with lower limits for highly compressed archives. Extracted files keep the source archive’s macOS quarantine marker when present.
 
 ## Keyboard shortcuts
 
-Ctrl and Command both work for the common letter shortcuts below. On Mac keyboards with media controls, hold Fn to send F2 through F5.
+Ctrl and Command both work for the common letter shortcuts below. On Mac keyboards with media controls, hold Fn to send F2 through F6.
 
 | Action | Shortcut |
 | --- | --- |
@@ -45,7 +78,8 @@ Ctrl and Command both work for the common letter shortcuts below. On Mac keyboar
 | Cycle path completions | Tab / Shift+Tab |
 | Go back / forward | Option+Left / Option+Right |
 | Go up a folder | Option+Up |
-| Search / cancel search | Ctrl+F or F3 / Esc |
+| Search / cancel search | Ctrl+F, Ctrl+E or F3 / Esc |
+| Toggle dual panes / switch sides | Ctrl+Shift+S / Tab or F6 |
 | New tab / close tab | Ctrl+T / Ctrl+W |
 | Switch tabs | Ctrl+Tab / Ctrl+Shift+Tab |
 | New window / open folder | Ctrl+N / Ctrl+O |
@@ -55,7 +89,7 @@ Ctrl and Command both work for the common letter shortcuts below. On Mac keyboar
 | Rename / refresh | F2 / F5 |
 | Move to Trash | Forward Delete, Fn+Delete or Command+Delete |
 | Go back | Backspace |
-| Undo the last supported file operation | Ctrl+Z |
+| Undo / redo a file operation | Ctrl+Z / Ctrl+Y or Command+Shift+Z |
 | Preview pane / properties | Space or Option+P / Option+Return |
 | Extra large through small icons | Ctrl+Shift+1 through 4 |
 | Details | Ctrl+Shift+6 or Command+2 |
@@ -65,14 +99,14 @@ Ctrl and Command both work for the common letter shortcuts below. On Mac keyboar
 
 File operations apply to real files. Pasting a duplicate keeps both and adds a number to the new name. Cut marks files for moving when pasted inside File Explorer. Esc cancels a pending cut. Delete asks first and uses macOS Trash. There is no permanent-delete command.
 
-Undo is one level per window for moves, renames and Trash operations. It checks the item's identity and refuses to overwrite an occupied path. It cannot reverse a copy, a new file, compression or an operation from a previous session.
+Undo groups multiple selected items into one step. The app checks file identity and refuses to overwrite occupied paths. Before undoing a copy, creation or extraction, it checks the output for changes, including new files inside folders. Undo sends those outputs to Trash, so redo depends on them remaining there. A new operation clears redo history. Closing a window clears its history.
 
 The app stores display preferences, pinned folder paths and up to 15 recent paths locally in macOS preferences. Choose **Clear** beside Recent to clear that list. It does not send files or usage data to a server. macOS may ask for access to protected locations. Cloud storage and network shares depend on the providers and volumes available on the Mac. Previewing a cloud file can cause its provider to download it.
 
-Search scans filenames and skips inaccessible subfolders, package contents and linked subfolders. It does not use a content index. Cloud sync controls, a network connection manager, Windows shell extensions and a system-wide Win+E shortcut are outside the app.
+Cloud sync controls, a network connection manager, Windows shell extensions and a system-wide Win+E shortcut are outside the app.
 
 ## Development
 
-`swift test` runs filesystem, navigation, address completion, view switching, clipboard and drop-policy tests. Tests use temporary files, including a round trip through macOS Trash, and a private pasteboard for clipboard operations. Run `swift Scripts/Icon.swift` to regenerate the bundled icon.
+`swift test` runs filesystem, navigation, clipboard, search, archive, split-view and undo/redo tests. Tests use temporary files, including a round trip through macOS Trash, and a private pasteboard for clipboard operations. Run `swift Scripts/Icon.swift` to regenerate the bundled icon.
 
 This is an independent project. It is unaffiliated with Microsoft and Apple.

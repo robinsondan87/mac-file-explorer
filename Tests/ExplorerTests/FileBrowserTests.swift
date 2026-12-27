@@ -4,6 +4,25 @@ import XCTest
 
 final class FileBrowserTests: XCTestCase {
     @MainActor
+    func testDetailsColumnsFitWhenSplitAndRejoined() throws {
+        _ = NSApplication.shared
+        let frame = NSRect(x: 0, y: 0, width: 900, height: 300)
+        let window = NSWindow(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
+        let browser = FileBrowser(frame: frame)
+        window.contentView?.addSubview(browser)
+        let table = try XCTUnwrap(browser.subviews.compactMap { ($0 as? NSScrollView)?.documentView as? NSTableView }.first)
+        for width: CGFloat in [900, 570, 340, 250, 200, 480, 900] {
+            browser.setFrameSize(NSSize(width: width, height: 300))
+            browser.layoutSubtreeIfNeeded()
+            let visible = table.tableColumns.filter { !$0.isHidden }
+            let available = try XCTUnwrap(table.enclosingScrollView?.contentSize.width)
+            XCTAssertEqual(visible.reduce(CGFloat.zero) { $0 + $1.width }, available, accuracy: 1)
+            XCTAssertEqual(visible.first?.title, "Name")
+            if available >= 235 { XCTAssertEqual(visible.last?.title, "Size") }
+        }
+    }
+
+    @MainActor
     func testIconSizeChangesKeepSelectionAndUpdateVisibleImages() throws {
         _ = NSApplication.shared
         let bounds = NSRect(x: 0, y: 0, width: 680, height: 300)
