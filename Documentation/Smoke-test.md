@@ -2,7 +2,7 @@
 
 Tested on 27 December 2026 on Apple silicon, macOS 27.0.1. The two rollout checkpoints were [1.3](https://github.com/robinsondan87/mac-file-explorer/commit/7464c2a) and [1.4](https://github.com/robinsondan87/mac-file-explorer/commit/a9d31b1). The guide and the last display fixes follow those commits.
 
-The final release suite passed **130 tests with zero failures**. File-changing tests used disposable fixtures. Interactive checks used a separate preferences domain for the test bundle. The installed build was checked under its normal bundle identifier too. No production NAS or personal files were used for the transfer tests.
+Both debug and release builds passed **130 tests with zero failures**. The debug run used a fresh anonymous clone of the public repository. Its release build passed signature verification and bundled the same guide and screenshots as the installed app. File-changing tests used disposable fixtures. Interactive checks used a separate preferences domain for the test bundle. The installed build was checked under its normal bundle identifier too. No production NAS or personal files were used for the transfer tests.
 
 ## Results
 
@@ -21,7 +21,7 @@ The final release suite passed **130 tests with zero failures**. File-changing t
 | Help | Pass | Opened the installed guide, filtered it by a search keyword and checked inline screenshots and contrast in Dark Mode. |
 | Global launch key | Partial | Registered and released a real system chord, exercised the handler inside the test process, verified the helper ran on quit and handed back control on relaunch. The desktop driver did not reproduce a physical global keypress from another app. |
 | Network volumes | Partial | Both loopback guest SMB mounts succeeded and the server received metadata requests. Verified saved-drive reconnect, refusal while offline, pane switching and Back during a stalled read. A full SMB directory listing and file read did not complete. A separate anonymous WebDAV mount stalled. Test volumes were detached and test servers stopped. |
-| Separate physical disks | Partial | Exercised cross-volume decisions and the move journal on one disk. A transfer between two independent physical drives was not run. |
+| Cross-volume moves | Pass with a disk image | Moved a folder in both directions between the Mac and a separately mounted APFS image. Checked the nested file byte for byte after each move, Undo and Redo, and verified the source disappeared each time. Both volumes used one physical disk. |
 
 ## Bugs fixed during verification
 
