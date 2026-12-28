@@ -54,8 +54,22 @@ extension ExplorerController {
         refresh(allPanes: true)
     }
     func openSelection() {
-        guard let first = selected.first else { return }
-        open(first)
+        let items = selected
+        guard let first = items.first else { return }
+        guard items.count > 1, !visit.inArchive else { open(first); return }
+        if items.count > 10 {
+            let prompt = NSAlert()
+            prompt.messageText = "Open \(items.count) items?"
+            prompt.informativeText = "Folders and archives open in separate tabs. Other files open in their default applications."
+            prompt.addButton(withTitle: "Open")
+            prompt.addButton(withTitle: "Cancel")
+            guard prompt.runModal() == .alertFirstButtonReturn else { return }
+        }
+        for item in items {
+            if item.isFolder { newTab(item.url) }
+            else if ArchiveReader.supports(item.url) { newTab(ArchiveLocation(source: item.url).url) }
+            else { open(item) }
+        }
     }
     func newMenu() -> NSMenu {
         NSMenu([
@@ -99,6 +113,7 @@ extension ExplorerController {
             browser.groupMenuItem(enabled: folder),
             browser.columnsMenuItem(enabled: folder && !browser.grid),
             ActionItem("Hidden items", key: ".", modifiers: [.command, .shift], checked: hidden) { self.toggleHidden() },
+        ] + browser.viewOptions() + [
             ExplorerTheme.menuItem(),
             ActionItem("Navigation pane", checked: ui.showSidebar) {
                 self.ui.showSidebar.toggle()
@@ -108,6 +123,10 @@ extension ExplorerController {
             ActionItem("Switch pane", enabled: ui.split) { self.activate(self.ui.other) },
             ActionItem("Preview pane", key: "p", modifiers: .option, enabled: folder, checked: ui.inspecting) { self.togglePreview() }
         ])
+    }
+    func showFolderOptions() {
+        let menu = NSMenu(browser.viewOptions())
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: tools.view.bounds.maxY), in: tools.view)
     }
     func moreMenu() -> NSMenu {
         let url = selected.count == 1 && selected[0].isFolder ? selected[0].url : visit.folder
@@ -120,13 +139,14 @@ extension ExplorerController {
             .separator(),
             ActionItem(history.undoTitle, icon: "arrow.uturn.backward", key: "z", enabled: history.canUndo && !busy) { self.undo() },
             ActionItem(history.redoTitle, icon: "arrow.uturn.forward", key: "z", modifiers: [.command, .shift], enabled: history.canRedo && !busy) { self.redo() },
+            ActionItem("Transfer Manager…", icon: "arrow.up.arrow.down") { self.transfers.show() },
             ActionItem("Map network drive…", icon: "network") { self.showNetwork() },
             ActionItem("Compare folders…", icon: "rectangle.split.2x1", enabled: !busy) { self.compareFolders() },
             ActionItem("Batch rename…", icon: "character.cursor.ibeam", enabled: !busy && !visit.inArchive && !selected.isEmpty) { self.batchRename() },
             ActionItem("Select all", icon: "checkmark.square", key: "a", enabled: !visit.overview) { self.browser.selectAllFiles() },
             compressionMenuItem(enabled: writableLocation && !selected.isEmpty),
             ActionItem("Copy as path", icon: "link", enabled: !visit.overview && !visit.inArchive) { self.copyPath() },
-            ActionItem("Properties", icon: "info.circle", key: "i", enabled: selected.count == 1 && !visit.inArchive) { self.properties() },
+            ActionItem("Properties", icon: "info.circle", key: "i", enabled: !selected.isEmpty && !visit.inArchive) { self.properties() },
             ActionItem("Show in Finder", icon: "magnifyingglass", enabled: visit.folder.isFileURL) {
                 NSWorkspace.shared.activateFileViewerSelecting(self.selected.isEmpty ? [self.visit.folder] : self.selected.map(\.url))
             }
@@ -139,7 +159,7 @@ extension ExplorerController {
         if items.isEmpty {
             let menu = newMenu()
             menu.addItem(.separator())
-            menu.addItem(ActionItem("Paste", icon: "doc.on.clipboard", key: "v", enabled: writableLocation && FileClipboard.canPaste) { self.paste() })
+            menu.addItem(ActionItem("Paste", icon: "doc.on.clipboard", key: "v", enabled: canPasteHere && FileClipboard.canPaste) { self.paste() })
             menu.addItem(ActionItem("Refresh", icon: "arrow.clockwise", key: "r") { self.refresh() })
             menu.addItem(browser.groupMenuItem(enabled: true))
             menu.addItem(ActionItem("Copy folder path", icon: "link") { self.copyPath() })
@@ -149,7 +169,7 @@ extension ExplorerController {
             return menu
         }
         let one = items.count == 1
-        let menu = NSMenu([ActionItem("Open", icon: "arrow.up.forward.square", enabled: one) { self.openSelection() }])
+        let menu = NSMenu([ActionItem("Open", icon: "arrow.up.forward.square", enabled: !items.isEmpty) { self.openSelection() }])
         let url = items[0].url
         if one && items[0].isFolder {
             menu.addItem(ActionItem("Open in new tab", icon: "plus.square") { self.newTab(url) })
@@ -191,7 +211,7 @@ extension ExplorerController {
             }
         }
         menu.addItem(.separator())
-        menu.addItem(ActionItem("Cut", icon: "scissors", key: "x", enabled: !busy) { self.copy(true) })
+        menu.addItem(ActionItem("Cut", icon: "scissors", key: "x", enabled: canEnqueue) { self.copy(true) })
         menu.addItem(ActionItem("Copy", icon: "square.on.square", key: "c") { self.copy(false) })
         menu.addItem(ActionItem("Copy as path", icon: "link") { self.copyPath() })
         if one { menu.addItem(ActionItem("Rename", icon: "character.cursor.ibeam", enabled: !busy) { self.rename() }) }
@@ -200,7 +220,7 @@ extension ExplorerController {
         menu.addItem(ActionItem("Share", icon: "square.and.arrow.up") { self.share() })
         menu.addItem(ActionItem("Move to Trash", icon: "trash", enabled: !busy) { self.trashSelected() })
         menu.addItem(.separator())
-        menu.addItem(ActionItem("Properties", icon: "info.circle", key: "i", enabled: one) { self.properties() })
+        menu.addItem(ActionItem("Properties", icon: "info.circle", key: "i", enabled: !items.isEmpty) { self.properties() })
         return menu
     }
     func openFolder() {
@@ -217,6 +237,7 @@ extension ExplorerController {
         case .launcher: return false
         case .newWindow: (NSApp.delegate as? ExplorerApp)?.newWindow()
         case .newTab: newTab()
+        case .reopenTab: reopenClosedTab()
         case .closeTab: closeTab(index)
         case .nextTab: chooseTab((index+1)%tabs.count)
         case .previousTab: chooseTab((index+tabs.count-1)%tabs.count)
@@ -261,6 +282,13 @@ extension ExplorerController {
         let editing = window?.firstResponder is NSTextView
         let code = event.keyCode
         if let command = Shortcuts.match(event, editing: editing) { return performShortcut(command) }
+        if flags == .control && !editing {
+            if let number = Int(key), (1...9).contains(number) {
+                chooseTab(number - 1)
+                return true
+            }
+            if code == 69 || code == 24 { browser.fitColumns(); return true }
+        }
         if flags == .control || flags == .command {
             switch key {
             case "a", "c", "v", "x", "z", "y": editCommand(key)

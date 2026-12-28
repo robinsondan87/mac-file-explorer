@@ -72,12 +72,14 @@ enum Files {
         return NSPredicate(format: "SELF CONTAINS[cd] %@", text)
     }
 
-    static func search(_ folder: URL, hidden: Bool, limit: Int, matching: (URL) -> Bool,
+    static func search(_ folder: URL, hidden: Bool, limit: Int, recursive: Bool = true,
+                       excluding: Set<String> = [], matching: (URL) -> Bool,
                        accepting: (FileItem) -> Bool = { _ in true },
                        progress: (([FileItem]) -> Void)?, cancelled: () -> Bool) throws -> [FileItem] {
         // NSDirectoryEnumerator doesn't descend into symlinks. Only resolve
         // the explicitly opened root, and skip unreadable subdirectories.
         var options: FileManager.DirectoryEnumerationOptions = [.skipsPackageDescendants]
+        if !recursive { options.insert(.skipsSubdirectoryDescendants) }
         if !hidden { options.insert(.skipsHiddenFiles) }
         var rootError: Error?
         var started = false
@@ -93,6 +95,10 @@ enum Files {
         var lastUpdate = Date.distantPast
         while results.count < limit, !cancelled(), let child = iterator.nextObject() as? URL {
             started = true
+            if !excluding.isEmpty, child.hasDirectoryPath, excluding.contains(child.path) {
+                iterator.skipDescendants()
+                continue
+            }
             guard matching(child) else { continue }
             let relative = child.pathComponents.suffix(iterator.level).joined(separator: "/")
             let path = folder.appendingPathComponent(relative, isDirectory: child.hasDirectoryPath)

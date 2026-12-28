@@ -67,3 +67,65 @@ extension ExplorerPane {
         return owner.moveTab(moving, from: source, to: self, before: tabs.count)
     }
 }
+
+extension ExplorerController {
+    func rememberClosedTab(_ tab: ExplorerTab) {
+        closedTabs.append(tab)
+        if closedTabs.count > 25 { closedTabs.removeFirst() }
+    }
+
+    func reopenClosedTab() {
+        guard let restored = closedTabs.popLast() else { NSSound.beep(); return }
+        tabs.append(restored)
+        chooseTab(tabs.count - 1)
+    }
+
+    func duplicateTab(_ i: Int) {
+        guard tabs.indices.contains(i) else { return }
+        let old = tabs[i]
+        let copy = ExplorerTab(old.current.folder, grid: old.grid)
+        // Copy the visits so a search keeps its scope and Back works independently.
+        let route = old.back + [old.current] + old.forward.reversed()
+        copy.current = route[0]
+        for visit in route.dropFirst() { copy.go(visit) }
+        for _ in old.forward { copy.previous() }
+        copy.folderViews = old.folderViews
+        copy.viewMode = old.viewMode
+        copy.iconSize = old.iconSize
+        copy.sortKey = old.sortKey
+        copy.ascending = old.ascending
+        tabs.insert(copy, at: i + 1)
+        chooseTab(i + 1)
+    }
+
+    func detachTab(_ moving: ExplorerTab, near point: NSPoint? = nil) {
+        guard !busy, tabs.contains(where: { $0 === moving }), let app = NSApp.delegate as? ExplorerApp else { return }
+        if tabs.count == 1 && !ui.split {
+            if let point { window?.setFrameTopLeftPoint(point) }
+            return
+        }
+        let target = app.newWindow(Locations.home)
+        guard target.receiveDetachedTab(moving, from: self) else {
+            target.window?.performClose(nil)
+            return
+        }
+        if let point, let window = target.window {
+            window.setFrameTopLeftPoint(NSPoint(x: point.x - 160, y: point.y + 18))
+            if let screen = NSScreen.screens.first(where: { $0.frame.contains(point) }) {
+                window.setFrame(window.constrainFrameRect(window.frame, to: screen), display: true)
+            }
+        }
+    }
+
+    /// Replace only the initial blank tab. Existing windows use moveTab
+    /// directly and must never have a tab silently removed.
+    @discardableResult
+    func receiveDetachedTab(_ moving: ExplorerTab, from source: ExplorerController) -> Bool {
+        guard source !== self, tabs.count == 1, visit.folder == Locations.home, !visit.searching else { return false }
+        let placeholder = tab
+        guard moveTab(moving, from: source, to: pane, before: 0) else { return false }
+        tabs.removeAll { $0 === placeholder }
+        syncChrome()
+        return true
+    }
+}

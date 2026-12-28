@@ -6,7 +6,15 @@ enum FileClipboard {
     private static var change = -1
     private static var cut: [URL] = []
     static var cutURLs: [URL] { change == FileClipboard.pasteboard.changeCount ? cut : [] }
-    static var canPaste: Bool { FileClipboard.pasteboard.types?.contains(.fileURL) == true }
+    // A cut generation can be pasted only once, even across windows.
+    private static var pending = Set<Int>()
+    static var canPaste: Bool {
+        !pending.contains(pasteboard.changeCount) && pasteboard.types?.contains(.fileURL) == true
+    }
+    static func reserveMove(_ count: Int) -> Bool {
+        count == pasteboard.changeCount && count == change && pending.insert(count).inserted
+    }
+    static func releaseMove(_ count: Int) { pending.remove(count) }
     static func write(_ urls: [URL], move: Bool) {
         let board = FileClipboard.pasteboard
         board.clearContents()
@@ -18,7 +26,9 @@ enum FileClipboard {
         FileClipboard.pasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
     }
     static func finishMove(_ count: Int, retry: [URL] = []) {
-        if count == change && count == FileClipboard.pasteboard.changeCount {
+        // Esc can clear a pending cut, but active moves are controlled by
+        // Transfer Manager. Never discard their clipboard before the result.
+        if !pending.contains(count), count == change && count == FileClipboard.pasteboard.changeCount {
             if !retry.isEmpty { write(retry, move: true); return }
             cut = []
             FileClipboard.pasteboard.clearContents()
@@ -124,40 +134,27 @@ extension ExplorerController {
         }
     }
 
+    var canEnqueue: Bool { !busy || transfers.hasPending }
+    var canPasteHere: Bool {
+        canEnqueue && visit.folder.isFileURL && !visit.searching && pane.loadError == nil &&
+            !(pane.loading && visit.folder.onExternalVolume)
+    }
+
     func transfer(_ urls: [URL], to folder: URL, move: Bool, pasteboard: Int? = nil) {
-        guard !urls.isEmpty, !busy, folder.isFileURL, urls.allSatisfy(\.isFileURL) else { return }
+        guard !urls.isEmpty, canEnqueue, folder.isFileURL, urls.allSatisfy(\.isFileURL) else { return }
         let requests = Files.topLevel(urls).map { TransferRequest(source: $0, folder: folder, move: move) }
         transfer(requests, title: move ? "Move" : "Copy", pasteboard: pasteboard)
     }
 
     func transfer(_ requests: [TransferRequest], title: String, pasteboard: Int? = nil) {
-        guard !busy, !requests.isEmpty else { return }
-        busy = true
-        operationStatus = "Preparing " + title.lowercased() + "…"
-        let visible = visiblePanes.map { ($0.tab, $0.visit.folder) }
-        let progress = TransferPanel(title, owner: self)
-        let job = TransferEngine(control: progress.control, resolve: { conflict in
-            DispatchQueue.main.sync {
-                self.resolveTransferConflict?(conflict) ?? progress.resolve(conflict)
-            }
-        }, progress: { update in
-            DispatchQueue.main.async { progress.update(update) }
-        })
-        updateUI()
-        DispatchQueue.global(qos: .userInitiated).async {
-            let result = job.run(requests)
-            DispatchQueue.main.async {
-                progress.finish()
-                self.busy = false
-                self.history.record(result.changes, title: title)
-                self.updateLocations(result.changes)
-                if let pasteboard { FileClipboard.finishMove(pasteboard, retry: result.retry) }
-                self.reveal(result.outputs, in: visible)
-                if !result.errors.isEmpty {
-                    self.alert("Couldn’t finish the transfer", result.errors.prefix(6).joined(separator: "\n"))
-                }
-            }
-        }
+        guard canEnqueue, !requests.isEmpty else { return }
+        transfers.enqueue(requests, title: title, pasteboard: pasteboard)
+    }
+
+    func transferFinished(_ result: TransferResult, title: String, visible: [(ExplorerTab, URL)]) {
+        history.record(result.changes, title: title)
+        updateLocations(result.changes)
+        reveal(result.outputs, in: visible)
     }
 
     private func reveal(_ outputs: [URL], in visible: [(ExplorerTab, URL)]) {
@@ -268,11 +265,11 @@ extension ExplorerController {
     func updateClipboard() {
         let cut = Set(FileClipboard.cutURLs)
         for browser in allBrowsers { browser.cutURLs = cut }
-        tools.paste.isEnabled = writableLocation && FileClipboard.canPaste
+        tools.paste.isEnabled = canPasteHere && FileClipboard.canPaste
     }
     func copy(_ move: Bool) {
         let urls = selected.map(\.url)
-        guard !urls.isEmpty, !busy, urls.allSatisfy(\.isFileURL) else { return }
+        guard !urls.isEmpty, canEnqueue, urls.allSatisfy(\.isFileURL) else { return }
         FileClipboard.write(urls, move: move)
         updateClipboard()
     }
@@ -285,30 +282,15 @@ extension ExplorerController {
         updateClipboard()
     }
     func paste() {
-        guard writableLocation else { return }
+        guard canPasteHere, FileClipboard.canPaste else { return }
         let cut = FileClipboard.cutURLs
         let urls = cut.isEmpty ? FileClipboard.read() : cut
         transfer(urls, to: visit.folder, move: !cut.isEmpty, pasteboard: cut.isEmpty ? nil : FileClipboard.pasteboard.changeCount)
     }
     func properties() {
         let items = selected
-        guard let item = items.first, items.count == 1 else { return }
-        let dialog = NSAlert()
-        dialog.messageText = item.name
-        dialog.icon = Icons.image(item.url, size: 64)
-        var lines = [item.kind, item.url.path]
-        if let size = item.size {
-            lines.append(ByteCountFormatter.string(fromByteCount: size, countStyle: .file) + " (\(size.formatted()) bytes)")
-        }
-        if item.url.isFileURL, let info = try? item.url.resourceValues(forKeys: [.creationDateKey, .isWritableKey]) {
-            if let created = info.creationDate { lines.append("Created " + created.formatted()) }
-            if let modified = item.modified { lines.append("Modified " + modified.formatted()) }
-            if let writable = info.isWritable { lines.append(writable ? "Read and write" : "Read only") }
-        }
-        dialog.informativeText = lines.joined(separator: "\n\n")
-        dialog.addButton(withTitle: "OK")
-        dialog.addButton(withTitle: "Copy path")
-        if dialog.runModal() == .alertSecondButtonReturn { copyPath() }
+        guard let window, !items.isEmpty, items.allSatisfy({ $0.url.isFileURL }), window.attachedSheet == nil else { return }
+        PropertiesSheet(items).present(in: window)
     }
     func share() {
         guard !selected.isEmpty, selected.allSatisfy({ $0.url.isFileURL }) else { return }

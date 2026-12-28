@@ -69,6 +69,9 @@ struct FileSections {
     struct Group {
         let title: String
         let files: Range<Int>
+        var firstRow = 0
+        var collapsed = false
+        var visibleCount: Int { collapsed ? 0 : files.count }
         var caption: String { "\(title) (\(files.count))" }
     }
 
@@ -138,16 +141,34 @@ struct FileSections {
         }) {
             guard let values = buckets[key] else { continue }
             let range = files.count..<(files.count + values.count)
-            headers[rowToItem.count] = groups.count
-            rowToItem.append(-1)
-            rowToItem.append(contentsOf: range)
             itemToGroup.append(contentsOf: repeatElement(groups.count, count: values.count))
             groups.append(Group(title: key.title, files: range))
             files.append(contentsOf: values)
         }
+        setCollapsed([])
+    }
+
+    /// Keep stable file indexes for sort, refresh and selection. A collapsed
+    /// group leaves a header in both presentations, with zero selectable rows.
+    mutating func setCollapsed(_ titles: Set<String>) {
+        guard !itemToGroup.isEmpty else { return }
+        headers.removeAll(keepingCapacity: true)
+        rowToItem.removeAll(keepingCapacity: true)
+        for i in groups.indices {
+            headers[rowToItem.count] = i
+            rowToItem.append(-1)
+            groups[i].firstRow = rowToItem.count
+            groups[i].collapsed = titles.contains(groups[i].title)
+            if !groups[i].collapsed { rowToItem.append(contentsOf: groups[i].files) }
+        }
+    }
+
+    func isVisible(_ index: Int) -> Bool {
+        !hasHeaders || !groups[itemToGroup[index]].collapsed
     }
 
     func header(at row: Int) -> String? { headers[row].map { groups[$0].caption } }
+    func group(atRow row: Int) -> Group? { headers[row].map { groups[$0] } }
 
     func item(atRow row: Int) -> Int? {
         guard rowToItem.indices.contains(row), rowToItem[row] >= 0 else { return nil }
@@ -155,13 +176,15 @@ struct FileSections {
     }
 
     func row(forItem index: Int) -> Int {
-        hasHeaders ? index + itemToGroup[index] + 1 : index
+        guard hasHeaders else { return index }
+        let group = groups[itemToGroup[index]]
+        return group.collapsed ? -1 : group.firstRow + index - group.files.lowerBound
     }
 
     func item(at path: IndexPath) -> Int? {
         guard path.count == 2, groups.indices.contains(path.section) else { return nil }
         let range = groups[path.section].files
-        guard path.item >= 0, path.item < range.count else { return nil }
+        guard path.item >= 0, path.item < groups[path.section].visibleCount else { return nil }
         return range.lowerBound + path.item
     }
 
@@ -173,28 +196,46 @@ struct FileSections {
 
 final class FileGroupHeader: Panel, NSCollectionViewElement {
     static let id = NSUserInterfaceItemIdentifier("FileGroup")
-    private let caption = label("", 13, Palette.accent, .semibold)
+    private let caption = NSButton()
     private let line = Panel(Palette.line)
+    private weak var browser: FileBrowser?
+    private var group = ""
 
     override init(frame: NSRect) {
         super.init(frame: frame)
         fill = Palette.surface
+        caption.isBordered = false
+        caption.alignment = .left
+        caption.imagePosition = .imageLeading
+        caption.target = self
+        caption.action = #selector(toggle)
+        caption.font = .systemFont(ofSize: 13, weight: .semibold)
+        caption.contentTintColor = Palette.accent
+        caption.lineBreakMode = .byTruncatingMiddle
         addSubview(caption)
         addSubview(line)
     }
     required init?(coder: NSCoder) { fatalError() }
 
-    func setCaption(_ text: String) {
-        caption.stringValue = text
-        toolTip = text
+    @objc private func toggle() { browser?.toggleGroup(group) }
+
+    func configure(_ section: FileSections.Group, browser: FileBrowser) {
+        self.browser = browser
+        group = section.title
+        let icon = section.collapsed ? "chevron.right" : "chevron.down"
+        caption.image = Icons.symbol(icon, color: Palette.accent, size: 11)
+        caption.title = " " + section.caption
+        let hint = (section.collapsed ? "Expand " : "Collapse ") + section.caption
+        caption.toolTip = hint
+        caption.setAccessibilityLabel(hint)
         needsLayout = true
     }
 
     override func layout() {
         super.layout()
         // Leave room for the label's text insets so AppKit keeps the count visible.
-        let width = max(0, min(bounds.width - 30, ceil(caption.intrinsicContentSize.width) + 12))
-        caption.frame = NSRect(x: 14, y: floor(bounds.midY - 9), width: width, height: 18)
+        let width = max(0, min(bounds.width - 18, ceil(caption.intrinsicContentSize.width) + 12))
+        caption.frame = NSRect(x: 10, y: floor(bounds.midY - 11), width: width, height: 22)
         let end = caption.frame.maxX + 10
         line.frame = NSRect(x: end, y: floor(bounds.midY), width: max(0, bounds.width - end - 14), height: 1)
     }

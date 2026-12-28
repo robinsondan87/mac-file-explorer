@@ -1,4 +1,5 @@
 import Foundation
+import UniformTypeIdentifiers
 
 /// Metadata constraints are checked on the current file, even for Spotlight
 /// matches. This keeps indexed folders, offline shares and archives consistent.
@@ -24,8 +25,10 @@ struct SearchAttributes {
     private var sizes: [(Comparison, Int64)] = []
     private var modified: [(Comparison, DateInterval)] = []
     private var extensions: [String] = []
+    private var kinds: [FileKindFilter] = []
+    private var tags: [String] = []
     private(set) var text: String
-    var constrained: Bool { !sizes.isEmpty || !modified.isEmpty || !extensions.isEmpty }
+    var constrained: Bool { !sizes.isEmpty || !modified.isEmpty || !extensions.isEmpty || !kinds.isEmpty || !tags.isEmpty }
 
     init?(_ input: String, now: Date = Date(), calendar: Calendar = .current) {
         var tokens = [String](), word = "", quoted = false
@@ -42,13 +45,23 @@ struct SearchAttributes {
             let token = tokens[i]
             i += 1
             let parts = token.lowercased().split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
-            guard parts.count == 2, ["size", "datemodified", "modified", "ext"].contains(parts[0]) else {
+            guard parts.count == 2, ["size", "datemodified", "modified", "ext", "kind", "tag"].contains(parts[0]) else {
                 remainder.append(token)
                 continue
             }
             var raw = String(parts[1])
             if raw.isEmpty, i < tokens.count { raw = tokens[i].lowercased(); i += 1 }
             raw = raw.trimmingCharacters(in: CharacterSet(charactersIn: "\""))
+            if parts[0] == "kind" {
+                guard let kind = FileKindFilter(raw) else { return nil }
+                kinds.append(kind)
+                continue
+            }
+            if parts[0] == "tag" {
+                guard !raw.isEmpty else { return nil }
+                tags.append(raw)
+                continue
+            }
             if parts[0] == "ext" {
                 if raw.hasPrefix("*.") { raw.removeFirst() }
                 if raw.hasPrefix(".") { raw.removeFirst() }
@@ -110,6 +123,16 @@ struct SearchAttributes {
 
     func indexPredicate(matching name: NSPredicate, allNames: Bool) -> NSPredicate {
         var predicates: [NSPredicate] = allNames && constrained ? [] : [name]
+        if !tags.isEmpty {
+            let alternatives = tags.map { NSPredicate(format: "%K ==[cd] %@", "kMDItemUserTags", $0) }
+            predicates.append(alternatives.count == 1 ? alternatives[0] : NSCompoundPredicate(orPredicateWithSubpredicates: alternatives))
+        }
+        if !kinds.isEmpty, kinds.allSatisfy({ !$0.indexTypes.isEmpty }) {
+            let alternatives = kinds.flatMap(\.indexTypes).map {
+                NSPredicate(format: "%K == %@", NSMetadataItemContentTypeTreeKey, $0)
+            }
+            predicates.append(alternatives.count == 1 ? alternatives[0] : NSCompoundPredicate(orPredicateWithSubpredicates: alternatives))
+        }
         if !extensions.isEmpty {
             // NSMetadataQuery throws for a one-child compound predicate.
             let alternatives = extensions.map {
@@ -130,6 +153,7 @@ struct SearchAttributes {
                 predicates.append(NSPredicate(format: "%K < %@", key, (test == .before ? period.start : period.end) as NSDate))
             }
         }
+        if predicates.isEmpty { return name }
         return predicates.count == 1 ? predicates[0] : NSCompoundPredicate(andPredicateWithSubpredicates: predicates)
     }
 
@@ -141,6 +165,68 @@ struct SearchAttributes {
         for (test, interval) in modified {
             guard let date = item.modified, test.includes(date, from: interval.start, until: interval.end) else { return false }
         }
+        if !kinds.isEmpty, !kinds.contains(where: { $0.matches(item) }) { return false }
+        if !tags.isEmpty {
+            guard item.url.isFileURL, !item.isLink,
+                  let labels = try? item.url.resourceValues(forKeys: [.tagNamesKey]).tagNames,
+                  labels.contains(where: { label in
+                      tags.contains { label.compare($0, options: [.caseInsensitive, .diacriticInsensitive]) == .orderedSame }
+                  }) else { return false }
+        }
         return true
+    }
+}
+
+/// Kind is intentionally independent of the localised labels in the Type
+/// column. Use the same file categories in Spotlight, archives and on disk.
+private enum FileKindFilter {
+    case file, folder, document, archive, application, type(UTType)
+
+    init?(_ value: String) {
+        switch value {
+        case "file", "files": self = .file
+        case "folder", "folders", "directory": self = .folder
+        case "document", "documents", "doc": self = .document
+        case "text": self = .type(.text)
+        case "pdf": self = .type(.pdf)
+        case "code": self = .type(.sourceCode)
+        case "spreadsheet": self = .type(.spreadsheet)
+        case "presentation": self = .type(.presentation)
+        case "picture", "pictures", "image", "images", "photo", "photos": self = .type(.image)
+        case "audio", "song", "music": self = .type(.audio)
+        case "video", "movie", "movies": self = .type(.movie)
+        case "zip", "archive", "archives", "compressed": self = .archive
+        case "application", "app", "program": self = .application
+        default: return nil
+        }
+    }
+
+    var indexTypes: [String] {
+        switch self {
+        case .folder: return [UTType.folder.identifier]
+        case .application: return [UTType.application.identifier]
+        case .type(let type): return [type.identifier]
+        // There is no single reliable Spotlight category for all documents
+        // or compressed formats. Validate the broad match against the name.
+        default: return []
+        }
+    }
+
+    func matches(_ item: FileItem) -> Bool {
+        if case .folder = self { return item.isFolder }
+        guard !item.isFolder else { return false }
+        let ext = item.url.pathExtension.lowercased()
+        let type = UTType(filenameExtension: ext) ?? .data
+        switch self {
+        case .file: return true
+        case .folder: return false
+        case .type(let requested): return type.conforms(to: requested)
+        case .application: return ext == "app" || type.conforms(to: .application)
+        case .archive: return type.conforms(to: .archive) || ["zip", "rar", "7z", "tar", "gz", "bz2", "xz"].contains(ext)
+        case .document:
+            return type.conforms(to: .text) || type.conforms(to: .pdf)
+                || type.conforms(to: .spreadsheet) || type.conforms(to: .presentation)
+                || ["doc", "docx", "docm", "odt", "pages", "rtfd", "xls", "xlsx", "ppt", "pptx", "numbers", "key"].contains(ext)
+        }
     }
 }

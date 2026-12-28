@@ -8,6 +8,9 @@ struct TransferRequest {
     // Reviewed operations must reject stale paths before scanning and again
     // after waiting for earlier items in the batch.
     var revalidate: ((TransferControl) throws -> Void)? = nil
+    fileprivate var queuedSource: TransferInfo?
+    fileprivate var queuedParent: TransferInfo?
+    fileprivate var preparationError: Error?
 }
 
 struct TransferConflict {
@@ -41,13 +44,17 @@ struct TransferResult {
     var outputs: [URL] = []
     var changes: [RestorePoint] = []
     var retry: [URL] = []
+    // Unlike the cut clipboard, Retry Failed excludes skipped and cancelled
+    // items. Keep the original review checks for synchronisation requests.
+    var failed: [TransferRequest] = []
     var errors: [String] = []
     var cancelled = false
 }
 
 /// Pausing sleeps the worker without holding up the main run loop. Cancellation
 /// always wakes it, including when it is waiting inside a copyfile callback.
-final class TransferControl {
+// All mutable state is guarded by the condition below.
+final class TransferControl: @unchecked Sendable {
     private let condition = NSCondition()
     private var pauseStart: TimeInterval?
     private var stopped = false
@@ -98,7 +105,7 @@ private struct TransferError: LocalizedError {
 }
 
 /// lstat keeps a link distinct from its target, even when the target is a folder.
-private struct TransferInfo: Equatable {
+fileprivate struct TransferInfo: Equatable {
     let identity: FileIdentity
     var device: dev_t { identity.device }
     let kind: mode_t
@@ -130,6 +137,34 @@ private struct TransferInfo: Equatable {
     static func existing(_ url: URL) throws -> Self? {
         do { return try Self(url) }
         catch let error as POSIXError where error.code == .ENOENT { return nil }
+    }
+}
+
+extension TransferRequest {
+    /// A queue can wait for a long time. Check that the source and target
+    /// directory still refer to the objects selected when this job was added.
+    /// Capture on a worker since a mounted volume may be unresponsive.
+    func guardedForQueue() -> TransferRequest {
+        var request = self
+        // Only an explicit retry may repeat a failed inspection. Never let a
+        // missing queued path silently pick up an item that appeared later.
+        request.preparationError = nil
+        if request.queuedSource == nil {
+            do { request.queuedSource = try TransferInfo(source) }
+            catch { request.preparationError = error }
+        }
+        if request.queuedParent == nil {
+            do { request.queuedParent = try TransferInfo(folder, follow: true) }
+            catch { request.preparationError = error }
+        }
+        return request
+    }
+
+    fileprivate func check(_ control: TransferControl) throws {
+        if let preparationError { throw preparationError }
+        if let queuedSource, try TransferInfo(source) != queuedSource { throw TransferError.changed }
+        if let queuedParent, try !queuedParent.sameItem(TransferInfo(folder, follow: true)) { throw TransferError.changed }
+        try revalidate?(control)
     }
 }
 
@@ -200,7 +235,7 @@ final class TransferEngine {
                 do {
                     try Files.validateSource(url)
                     try Files.validateFolder(request.folder)
-                    try request.revalidate?(control)
+                    try request.check(control)
                     let parent = try TransferInfo(request.folder, follow: true)
                     guard parent.directory else { throw CocoaError(.fileWriteInvalidFileName) }
                     let source = try TransferInfo(url)
@@ -212,7 +247,7 @@ final class TransferEngine {
                     total += entry.bytes
                     plan.append((request, entry, parent))
                 } catch is CancellationError { throw CancellationError() }
-                catch { addError(url, error) }
+                catch { addError(url, error); result.failed.append(request) }
             }
             count = plan.count
             start = try control.checkpoint()
@@ -220,14 +255,21 @@ final class TransferEngine {
                 position += 1
                 name = entry.url.lastPathComponent
                 try report(force: position == 1)
-                let before = completed
+                let before = completed, checkpoint = result.changes.count, failed = result.failed.count
                 do {
-                    try request.revalidate?(control)
+                    try request.check(control)
                     if let output = try transfer(entry, into: request.folder, parent: parent, move: request.move) {
                         result.outputs.append(output)
                     }
                 } catch is CancellationError { throw CancellationError() }
-                catch { addError(entry.url, error) }
+                catch {
+                    addError(entry.url, error)
+                    // Retrying an already-published copy could duplicate a
+                    // partially completed merge or a cross-volume move.
+                    if result.changes.count == checkpoint && result.failed.count == failed {
+                        result.failed.append(request)
+                    }
+                }
                 // Unreadable or skipped entries contribute no bandwidth.
                 let remainder = entry.bytes - (completed - before)
                 if remainder > 0 { skipped += remainder; completed += remainder }
@@ -391,9 +433,16 @@ final class TransferEngine {
                 addError(child.url, TransferError("A mounted drive cannot be moved with its parent folder."))
                 continue
             }
+            let checkpoint = result.changes.count, failed = result.failed.count
             do { _ = try transfer(child, into: folder, parent: parent, move: move) }
             catch is CancellationError { throw CancellationError() }
-            catch { addError(child.url, error) }
+            catch {
+                addError(child.url, error)
+                if result.changes.count == checkpoint && result.failed.count == failed {
+                    result.failed.append(TransferRequest(source: child.url, folder: folder, move: move,
+                                                         queuedSource: child.info, queuedParent: parent))
+                }
+            }
         }
         if move, entry.info.sameItem(try TransferInfo(entry.url)),
            try FileManager.default.contentsOfDirectory(atPath: entry.url.path).isEmpty {

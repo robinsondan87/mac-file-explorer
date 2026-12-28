@@ -124,6 +124,7 @@ final class FileGrid: NSCollectionView {
     required init?(coder: NSCoder) { fatalError() }
 
     override func scrollWheel(with event: NSEvent) {
+        if browser?.zoomWheel(event) == true { return }
         // A traditional mouse has no horizontal wheel for List's columns.
         guard presentation == .list, !event.hasPreciseScrollingDeltas, event.scrollingDeltaX == 0,
               let scroll = enclosingScrollView else { super.scrollWheel(with: event); return }
@@ -132,6 +133,16 @@ final class FileGrid: NSCollectionView {
         target.origin.x -= event.scrollingDeltaY * 48
         clip.scroll(to: clip.constrainBoundsRect(target).origin)
         scroll.reflectScrolledClipView(clip)
+    }
+
+    override func draggingExited(_ sender: NSDraggingInfo?) {
+        browser?.spring.cancel()
+        super.draggingExited(sender)
+    }
+
+    override func draggingEnded(_ sender: NSDraggingInfo) {
+        browser?.spring.cancel()
+        super.draggingEnded(sender)
     }
 
     override func menu(for event: NSEvent) -> NSMenu? {
@@ -162,7 +173,8 @@ final class FileGrid: NSCollectionView {
         let start = (selected ?? -1) + (continuing ? 0 : 1)
         for offset in browser.items.indices {
             let index = (max(start, 0) + offset) % browser.items.count
-            let name = browser.items[index].name
+            guard browser.sections.isVisible(index) else { continue }
+            let name = browser.items[index].label(showExtensions: browser.showExtensions)
             if name.range(of: prefix, options: [.anchored, .caseInsensitive, .diacriticInsensitive]) != nil {
                 browser.select([index])
                 reveal(browser.sections.path(forItem: index))
@@ -195,19 +207,19 @@ extension FileBrowser: NSCollectionViewDataSource, NSCollectionViewDelegateFlowL
                         at indexPath: IndexPath) -> NSView {
         let header = collectionView.makeSupplementaryView(ofKind: kind, withIdentifier: FileGroupHeader.id,
                                                           for: indexPath) as! FileGroupHeader
-        if sections.groups.indices.contains(indexPath.section) { header.setCaption(sections.groups[indexPath.section].caption) }
+        if sections.groups.indices.contains(indexPath.section) { header.configure(sections.groups[indexPath.section], browser: self) }
         return header
     }
 
     func collectionView(_ collectionView: NSCollectionView, numberOfItemsInSection section: Int) -> Int {
-        grid && sections.groups.indices.contains(section) ? sections.groups[section].files.count : 0
+        grid && sections.groups.indices.contains(section) ? sections.groups[section].visibleCount : 0
     }
 
     func collectionView(_ collectionView: NSCollectionView, itemForRepresentedObjectAt indexPath: IndexPath) -> NSCollectionViewItem {
         let tile = collectionView.makeItem(withIdentifier: FileTile.id, for: indexPath) as! FileTile
         guard let index = sections.item(at: indexPath) else { return tile }
         let item = items[index]
-        tile.configure(item, cut: isCut(item), mode: viewMode, preset: tiles.preset)
+        tile.configure(item, cut: isCut(item), mode: viewMode, preset: tiles.preset, browser: self)
         return tile
     }
 
@@ -230,7 +242,7 @@ extension FileBrowser: NSCollectionViewDataSource, NSCollectionViewDelegateFlowL
         let point = collectionView.convert(draggingInfo.draggingLocation, from: nil)
         let folder = collectionView.indexPathForItem(at: point).flatMap { sections.item(at: $0) }
             .flatMap { items[$0].isFolder ? $0 : nil }
-        let end = IndexPath(item: sections.groups.last?.files.count ?? 0, section: max(0, sections.groups.count - 1))
+        let end = IndexPath(item: sections.groups.last?.visibleCount ?? 0, section: max(0, sections.groups.count - 1))
         proposedIndexPath.pointee = (folder.map { sections.path(forItem: $0) } ?? end) as NSIndexPath
         dropOperation.pointee = folder == nil ? .before : .on
         return self.dropOperation(draggingInfo, folderIndex: folder)
@@ -258,6 +270,7 @@ private final class FileTile: NSCollectionViewItem {
     private func updateSelection() {
         guard isViewLoaded else { return }
         (view as? TileBackground)?.selected = isSelected || highlightState == .forSelection || highlightState == .asDropTarget
+        (view as? TileBackground)?.check?.state = isSelected ? .on : .off
     }
 
     override func prepareForReuse() {
@@ -266,16 +279,16 @@ private final class FileTile: NSCollectionViewItem {
         thumbnail = nil
     }
 
-    func configure(_ item: FileItem, cut: Bool, mode: FileViewMode, preset: IconPreset) {
+    func configure(_ item: FileItem, cut: Bool, mode: FileViewMode, preset: IconPreset, browser: FileBrowser) {
         view.toolTip = Locations.displayPath(item.url)
         let multiline = mode == .icons && preset != .small
         textField?.maximumNumberOfLines = multiline ? 2 : 1
         textField?.alignment = multiline ? .center : .left
         textField?.lineBreakMode = multiline ? .byWordWrapping : .byTruncatingMiddle
         textField?.font = .systemFont(ofSize: mode == .content ? 14 : 13, weight: mode == .content ? .medium : .regular)
-        textField?.stringValue = item.name
+        textField?.stringValue = item.label(showExtensions: browser.showExtensions)
         guard let background = view as? TileBackground else { return }
-        let iconSize = background.configure(item, mode: mode, preset: preset)
+        let iconSize = background.configure(item, mode: mode, preset: preset, browser: browser)
         imageView?.image = Icons.image(item.url, size: iconSize.height)
         imageView?.alphaValue = cut || item.isHidden ? 0.48 : 1
         updateSelection()
@@ -296,6 +309,7 @@ private final class FileTile: NSCollectionViewItem {
 }
 
 private final class TileBackground: NSView {
+    private(set) var check: SelectionCheck?
     let icon = NSImageView()
     let name = NSTextField(wrappingLabelWithString: "")
     private var mode = FileViewMode.icons
@@ -323,10 +337,16 @@ private final class TileBackground: NSView {
                                       owner: self, userInfo: nil))
     }
     required init?(coder: NSCoder) { fatalError() }
-    func configure(_ item: FileItem, mode: FileViewMode, preset: IconPreset) -> NSSize {
+    func configure(_ item: FileItem, mode: FileViewMode, preset: IconPreset, browser: FileBrowser) -> NSSize {
         self.mode = mode
         self.preset = preset
         for view in subviews where view !== icon && view !== name { view.removeFromSuperview() }
+        if browser.checkboxes {
+            let button = check ?? SelectionCheck()
+            check = button
+            button.configure(item, browser: browser, selected: selected)
+            addSubview(button)
+        } else { check = nil }
         switch mode {
         case .icons, .details:
             icon.frame = preset.iconFrame
@@ -353,27 +373,35 @@ private final class TileBackground: NSView {
 
     override func layout() {
         super.layout()
-        let width = bounds.width
+        let vertical = mode == .icons && preset != .small
+        let offset: CGFloat = check == nil || vertical ? 0 : 22
+        let width = max(1, bounds.width - offset)
+        check?.frame = NSRect(x: 3, y: vertical ? bounds.maxY - 21 : bounds.midY - 9, width: 18, height: 18)
         switch mode {
         case .icons, .details:
             if preset == .small {
+                icon.frame = preset.iconFrame
                 name.frame = NSRect(x: 42, y: 11, width: max(0, width - 47), height: 18)
             } else {
                 var image = preset.iconFrame
-                image.size.width = min(image.width, width)
+                let clearance: CGFloat = check == nil ? 0 : 44
+                image.size.width = min(image.width, max(1, width - clearance))
                 image.origin.x = (width - image.width) / 2
                 icon.frame = image
                 name.frame = NSRect(x: 4, y: 4, width: max(0, width - 8), height: 34)
             }
         case .list:
+            icon.frame = NSRect(x: 4, y: 4, width: 16, height: 16)
             name.frame = NSRect(x: 26, y: 3, width: max(0, width - 31), height: 18)
         case .tiles:
+            icon.frame = NSRect(x: 8, y: 10, width: 48, height: 48)
             let textWidth = max(0, width - 72)
             name.frame = NSRect(x: 64, y: 42, width: textWidth, height: 18)
             kind.frame = NSRect(x: 64, y: 24, width: textWidth, height: 17)
             size.frame = NSRect(x: 64, y: 7, width: textWidth, height: 17)
             size.alignment = .left
         case .content:
+            icon.frame = NSRect(x: 8, y: 11, width: 48, height: 48)
             let wide = width >= 480
             let textWidth = max(0, width - (wide ? 288 : 76))
             name.frame = NSRect(x: 66, y: 43, width: textWidth, height: 19)
@@ -389,6 +417,11 @@ private final class TileBackground: NSView {
             } else {
                 size.frame = NSRect(x: 66, y: 7, width: date.isHidden ? textWidth : 82, height: 17)
                 date.frame = NSRect(x: 154, y: 7, width: max(0, width - 164), height: 17)
+            }
+        }
+        if offset > 0 {
+            for field in subviews where field !== check && !field.isHidden {
+                field.frame = field.frame.offsetBy(dx: offset, dy: 0)
             }
         }
     }

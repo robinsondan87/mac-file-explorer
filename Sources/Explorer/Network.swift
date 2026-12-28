@@ -106,7 +106,7 @@ struct NetworkShare: Equatable {
         let options = NSMutableDictionary()
         options["UIOption"] = share.guest ? "NoUI" : "AllowUI"
         if share.guest { options["Guest"] = true }
-        let status = NetFSMountURLAsync(share.url as CFURL, nil, nil, nil, options, nil, &request, .main) {
+        let status = NetFSMountURLAsync(share.url as CFURL, nil, nil, nil, options, NetworkShare.mountOptions(), &request, .main) {
             [weak self] status, _, points in
             let paths = points as? [String] ?? []
             DispatchQueue.main.async { [weak self] in
@@ -114,7 +114,8 @@ struct NetworkShare: Equatable {
                 request = nil
                 if status == 0 || status == EEXIST, let path = paths.first, path.hasPrefix("/") {
                     finish(URL(fileURLWithPath: path, isDirectory: true))
-                } else { fail(status) }
+                } else if status == EEXIST, let existing = Self.mounted(share) { finish(existing) }
+                else { fail(status) }
             }
         }
         if status != 0 { request = nil; fail(status) }
@@ -154,7 +155,7 @@ extension ExplorerController {
         guard connection == nil else { return }
         let dialog = NSAlert()
         dialog.messageText = "Map network drive"
-        dialog.informativeText = "Enter an SMB share, Windows network path or WebDAV address. macOS handles sign-in. HTTP supports guest access only."
+        dialog.informativeText = "Enter a server such as smb://nas to list shares, or enter a full SMB, Windows or WebDAV path. macOS handles sign-in."
         let content = NSView(frame: NSRect(x: 0, y: 0, width: 420, height: 150))
         let saved = NetworkShare.saved()
         let list = NSPopUpButton(frame: NSRect(x: -2, y: 119, width: 322, height: 29))
@@ -201,6 +202,10 @@ extension ExplorerController {
         dialog.window.initialFirstResponder = field
         let response = withExtendedLifetime(handler) { dialog.runModal() }
         guard response == .alertFirstButtonReturn else { sidebar.select(visit.folder); return }
+        if let server = ShareDiscovery.server(field.stringValue) {
+            browseShares(server, guest: guest.state == .on, remember: remember.state == .on, inNewTab: inNewTab)
+            return
+        }
         guard let share = NetworkShare(field.stringValue, guest: guest.state == .on) else {
             alert("Check the network address", "Use a share such as smb://nas/Photos. Leave usernames, passwords and query parameters out of the address.")
             return

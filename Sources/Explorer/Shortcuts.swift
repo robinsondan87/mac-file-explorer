@@ -4,6 +4,7 @@ import Carbon.HIToolbox
 enum ShortcutCommand: String, CaseIterable {
     case launcher = "Global Shortcut"
     case newWindow = "New Window", newTab = "New Tab", closeTab = "Close Tab"
+    case reopenTab = "Reopen Closed Tab"
     case nextTab = "Next Tab", previousTab = "Previous Tab", openFolder = "Open Folder…"
     case back = "Back", forward = "Forward", up = "Up", address = "Address"
     case find = "Find", refresh = "Refresh", home = "Home", computer = "This Mac"
@@ -26,6 +27,7 @@ enum ShortcutCommand: String, CaseIterable {
         case .newTab: return both("T")
         case .openFolder: return both("O")
         case .newFolder: return both("N", shift: true)
+        case .reopenTab: return both("T", shift: true)
         case .closeTab: return both("W")
         case .nextTab: return [.init("Tab", .control)]
         case .previousTab: return [.init("Tab", [.control, .shift])]
@@ -44,8 +46,8 @@ enum ShortcutCommand: String, CaseIterable {
         case .switchPane: return [.init("F6")]
         case .preview: return [.init("P", .option)]
         case .hidden: return both(".", shift: true)
-        case .icons: return both("1")
-        case .details: return both("2")
+        case .icons: return [.init("1", .command)]
+        case .details: return [.init("2", .command)]
         case .newDocument, .home, .computer, .compare, .copyAcross, .moveAcross, .list, .tiles, .content: return []
         }
     }

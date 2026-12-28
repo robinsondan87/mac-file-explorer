@@ -10,12 +10,18 @@ final class FileBrowser: NSView {
     var currentFolder: URL?
 
     private let drops = DropPolicy()
+    let spring = DragSpring()
     private let table = FileTable()
     let tiles = FileGrid()
-    private let tableScroll = NSScrollView()
-    private let gridScroll = NSScrollView()
+    private let tableScroll = BrowserScroll()
+    private let gridScroll = BrowserScroll()
     private var updating = false
     private var lastWidth: CGFloat = -1
+    private var wheelDelta: CGFloat = 0
+    private var lastWheelTime: TimeInterval = 0
+    private var collapsed = Set<String>()
+    private(set) var checkboxes = BrowserOption.checkboxes.enabled()
+    private(set) var showExtensions = BrowserOption.extensions.enabled()
 
     private(set) var sections = FileSections()
     private(set) var grouping = FileGrouping.none
@@ -36,6 +42,8 @@ final class FileBrowser: NSView {
     /// Called while switching folders or tabs. Loading preferences must never
     /// record the outgoing tab's settings against the incoming folder.
     func configure(for visit: Visit, tab: ExplorerTab) {
+        spring.cancel()
+        collapsed.removeAll()
         loadingPreferences = true
         defer { loadingPreferences = false }
         let key = FolderViewSettings.key(for: visit)
@@ -78,14 +86,36 @@ final class FileBrowser: NSView {
         let parent = NSMenuItem(title: "Group by", action: nil, keyEquivalent: "")
         parent.isEnabled = enabled
         parent.image = Icons.symbol("rectangle.3.group", color: .labelColor, size: 13)
-        parent.submenu = NSMenu(FileGrouping.allCases.map { choice in
+        let menu = NSMenu(FileGrouping.allCases.map { choice in
             ActionItem(choice.rawValue, checked: grouping == choice) { [weak self] in self?.group(by: choice) }
         })
+        if sections.hasHeaders {
+            menu.addItem(.separator())
+            menu.addItem(ActionItem("Collapse All Groups", enabled: sections.groups.contains { !$0.collapsed }) { [weak self] in
+                guard let self else { return }
+                setCollapsed(Set(sections.groups.map(\.title)))
+            })
+            menu.addItem(ActionItem("Expand All Groups", enabled: !collapsed.isEmpty) { [weak self] in self?.setCollapsed([]) })
+        }
+        parent.submenu = menu
         return parent
+    }
+
+    func toggleGroup(_ title: String) {
+        guard sections.hasHeaders, sections.groups.contains(where: { $0.title == title }) else { return }
+        setCollapsed(collapsed.symmetricDifference([title]))
+    }
+
+    func setCollapsed(_ titles: Set<String>) {
+        let previous = indexes
+        collapsed = titles
+        sections.setCollapsed(titles)
+        reload(selecting: IndexSet(previous.filter { sections.isVisible($0) }), preserveScroll: true)
     }
 
     func group(by grouping: FileGrouping) {
         guard self.grouping != grouping else { return }
+        collapsed.removeAll()
         self.grouping = grouping
         display(items, search: search, selecting: selected.map(\.url))
         remember()
@@ -116,12 +146,32 @@ final class FileBrowser: NSView {
         ])
     }
 
-    private func fitColumns() {
+    func fitColumns() {
         for (index, column) in table.tableColumns.enumerated() where !column.isHidden {
             columns.widths[column.identifier.rawValue] = tableView(table, sizeToFitWidthOfColumn: index)
         }
         applyColumns(columns)
         remember()
+    }
+
+    func viewOptions() -> [NSMenuItem] {
+        let defaults = viewStore.defaults
+        return BrowserOption.allCases.map { option in
+            let item = ActionItem(option.rawValue, checked: option.enabled(in: defaults)) {
+                option.toggle(in: defaults)
+            }
+            if option == .windowsMouse {
+                item.toolTip = "Ctrl-click to select, Ctrl-drag to copy, Shift-drag to move and Ctrl-scroll to change views."
+            }
+            return item
+        }
+    }
+
+    @objc private func optionsChanged(_ note: Notification) {
+        guard let defaults = note.object as? UserDefaults, defaults === viewStore.defaults else { return }
+        checkboxes = BrowserOption.checkboxes.enabled(in: defaults)
+        showExtensions = BrowserOption.extensions.enabled(in: defaults)
+        reload(selecting: indexes, preserveScroll: true, notify: false)
     }
 
     private func applyColumns(_ preferences: ColumnPreferences) {
@@ -234,10 +284,10 @@ final class FileBrowser: NSView {
     }
     private var indexes: IndexSet { selectedIndices(inGrid: grid) }
     private func tableRows(_ files: IndexSet) -> IndexSet {
-        IndexSet(files.filter { items.indices.contains($0) }.map { sections.row(forItem: $0) })
+        IndexSet(files.filter { items.indices.contains($0) && sections.isVisible($0) }.map { sections.row(forItem: $0) })
     }
     private func gridPaths(_ files: IndexSet) -> Set<IndexPath> {
-        Set(files.filter { items.indices.contains($0) }.map { sections.path(forItem: $0) })
+        Set(files.filter { items.indices.contains($0) && sections.isVisible($0) }.map { sections.path(forItem: $0) })
     }
     var selected: [FileItem] { indexes.compactMap { items.indices.contains($0) ? items[$0] : nil } }
 
@@ -280,6 +330,7 @@ final class FileBrowser: NSView {
         gridScroll.isHidden = true
         tableScroll.hasHorizontalScroller = true
         for (scroll, document) in [(tableScroll, table as NSView), (gridScroll, tiles)] {
+            scroll.browser = self
             scroll.frame = bounds
             scroll.autoresizingMask = [.width, .height]
             scroll.hasVerticalScroller = true
@@ -289,6 +340,8 @@ final class FileBrowser: NSView {
             scroll.documentView = document
             addSubview(scroll)
         }
+        NotificationCenter.default.addObserver(self, selector: #selector(optionsChanged),
+                                               name: BrowserOption.changed, object: nil)
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -306,6 +359,13 @@ final class FileBrowser: NSView {
         sections = FileSections(&sorted, by: grouping)
         self.items = sorted
         let rows = paths.isEmpty ? IndexSet() : IndexSet(self.items.indices.filter { paths.contains(self.items[$0].url.path) })
+        if !collapsed.isEmpty {
+            // An explicit reveal after a paste or rename must never select a hidden item.
+            for group in sections.groups where rows.intersects(integersIn: group.files) {
+                collapsed.remove(group.title)
+            }
+            sections.setCollapsed(collapsed)
+        }
         reload(selecting: rows, preserveScroll: preserveScroll && (!revealNewSelection || rows.isEmpty))
     }
 
@@ -341,6 +401,48 @@ final class FileBrowser: NSView {
     func focus() { window?.makeFirstResponder(grid ? tiles : table) }
     func selectAllFiles() { select(IndexSet(items.indices)) }
     func clearSelection() { select([]) }
+
+    func toggleSelection(_ index: Int) {
+        guard items.indices.contains(index), sections.isVisible(index) else { return }
+        focus()
+        select(indexes.symmetricDifference([index]))
+    }
+
+    func controlClick(_ event: NSEvent) -> Bool {
+        guard event.type == .leftMouseDown, event.modifierFlags.contains(.control),
+              !isHiddenOrHasHiddenAncestor, BrowserOption.windowsMouse.enabled(in: viewStore.defaults) else { return false }
+        let document: NSView = grid ? tiles : table
+        let point = document.convert(event.locationInWindow, from: nil)
+        guard document.visibleRect.contains(point) else { return false }
+        let index = grid ? tiles.indexPathForItem(at: point).flatMap { sections.item(at: $0) }
+                         : sections.item(atRow: table.row(at: point))
+        guard let index else { return false }
+        toggleSelection(index)
+        return true
+    }
+
+    func zoomWheel(_ event: NSEvent) -> Bool {
+        guard event.modifierFlags.contains(.control), BrowserOption.windowsMouse.enabled(in: viewStore.defaults),
+              event.scrollingDeltaY != 0 else { return false }
+        guard event.momentumPhase.isEmpty else { return true }
+        if event.timestamp - lastWheelTime > 0.35 { wheelDelta = 0 }
+        lastWheelTime = event.timestamp
+        wheelDelta += event.scrollingDeltaY
+        guard !event.hasPreciseScrollingDeltas || abs(wheelDelta) >= 28 else { return true }
+        zoom(larger: wheelDelta > 0)
+        wheelDelta = 0
+        return true
+    }
+
+    func zoom(larger: Bool) {
+        let modes: [(FileViewMode, Int?)] = [(.content, nil), (.tiles, nil), (.details, nil), (.list, nil),
+                                             (.icons, 32), (.icons, 48), (.icons, 74), (.icons, 128)]
+        guard let current = modes.firstIndex(where: { $0.0 == viewMode && ($0.1 == nil || $0.1 == iconSize) }) else { return }
+        let next = current + (larger ? 1 : -1)
+        guard modes.indices.contains(next) else { return }
+        if let size = modes[next].1 { iconSize = size }
+        viewMode = modes[next].0
+    }
 
     func select(_ rows: IndexSet) {
         if grid {
@@ -380,7 +482,8 @@ final class FileBrowser: NSView {
         table.scrollColumnToVisible(column)
         table.layoutSubtreeIfNeeded()
         let frame = table.frameOfCell(atColumn: column, row: row)
-        let label = NSRect(x: frame.minX + 40, y: frame.midY - 9, width: max(30, frame.width - 50), height: 18)
+        let start: CGFloat = checkboxes ? 62 : 40
+        let label = NSRect(x: frame.minX + start, y: frame.midY - 9, width: max(30, frame.width - start - 10), height: 18)
         return table.convert(label, to: self)
     }
 
@@ -417,10 +520,8 @@ final class FileBrowser: NSView {
 
     private func dropFolder(_ info: NSDraggingInfo, folderIndex: Int?) -> URL? {
         guard onDrop != nil else { return nil }
-        if let source = info.draggingSource as? NSView, source === table || source === tiles {
-            if let folderIndex, indexes.contains(folderIndex) { return nil }
-            if folderIndex == nil && !NSEvent.modifierFlags.contains(.option) { return nil }
-        }
+        // Hover may already have opened a different folder in the drag's
+        // source view. DropPolicy checks the actual URLs for self-drops.
         if let index = folderIndex {
             guard items.indices.contains(index), items[index].isFolder else { return nil }
             let url = items[index].url
@@ -430,11 +531,20 @@ final class FileBrowser: NSView {
     }
 
     func dropOperation(_ info: NSDraggingInfo, folderIndex: Int?) -> NSDragOperation {
-        guard let folder = dropFolder(info, folderIndex: folderIndex) else { return [] }
-        return drops.validate(info, to: folder)
+        guard let folder = dropFolder(info, folderIndex: folderIndex) else { spring.cancel(); return [] }
+        let op = drops.validate(info, to: folder)
+        if let index = folderIndex, !op.isEmpty {
+            spring.update(info, to: folder) { [weak self] in
+                guard let self, items.indices.contains(index), items[index].url == folder,
+                      items[index].isFolder, canDrop?(folder) != false else { return }
+                open(index)
+            }
+        } else { spring.cancel() }
+        return op
     }
 
     func acceptDrop(_ info: NSDraggingInfo, folderIndex: Int?) -> Bool {
+        spring.cancel()
         guard let folder = dropFolder(info, folderIndex: folderIndex), let onDrop else { return false }
         return drops.accept(info, to: folder) { urls, move in
             onDrop(urls, folderIndex == nil ? nil : folder, move)
@@ -468,8 +578,8 @@ extension FileBrowser: NSTableViewDataSource, NSTableViewDelegate {
         var width = (column.title as NSString).size(withAttributes: attributes).width + 42
         // Avoid unbounded layout work in folders with very large item counts.
         for file in items.prefix(2000) {
-            let text = DetailsCell.value(for: file, column: id) as NSString
-            width = max(width, text.size(withAttributes: attributes).width + (id == "name" ? 58 : 24))
+            let text = DetailsCell.value(for: file, column: id, showExtensions: showExtensions) as NSString
+            width = max(width, text.size(withAttributes: attributes).width + (id == "name" ? (checkboxes ? 80 : 58) : 24))
         }
         return max(column.minWidth, min(ceil(width), 900))
     }
@@ -497,16 +607,16 @@ extension FileBrowser: NSTableViewDataSource, NSTableViewDelegate {
     func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? { DetailsRow() }
 
     func tableView(_ tableView: NSTableView, viewFor column: NSTableColumn?, row: Int) -> NSView? {
-        if let title = sections.header(at: row) {
+        if let group = sections.group(atRow: row) {
             let header = tableView.makeView(withIdentifier: FileGroupHeader.id, owner: nil) as? FileGroupHeader ?? FileGroupHeader()
             header.identifier = FileGroupHeader.id
-            header.setCaption(title)
+            header.configure(group, browser: self)
             return header
         }
         guard let id = column?.identifier, let index = sections.item(atRow: row) else { return nil }
         let item = items[index]
         let cell = tableView.makeView(withIdentifier: id, owner: nil) as? DetailsCell ?? DetailsCell(id: id)
-        cell.configure(item: item, cut: isCut(item))
+        cell.configure(item: item, cut: isCut(item), browser: self, selected: tableView.isRowSelected(row))
         return cell
     }
 
@@ -529,8 +639,23 @@ extension FileBrowser: NSTableViewDataSource, NSTableViewDelegate {
     }
 }
 
+private final class BrowserScroll: NSScrollView {
+    weak var browser: FileBrowser?
+    override func scrollWheel(with event: NSEvent) {
+        if browser?.zoomWheel(event) != true { super.scrollWheel(with: event) }
+    }
+}
+
 private final class FileTable: NSTableView {
     weak var browser: FileBrowser?
+    override func draggingExited(_ sender: NSDraggingInfo?) {
+        browser?.spring.cancel()
+        super.draggingExited(sender)
+    }
+    override func draggingEnded(_ sender: NSDraggingInfo) {
+        browser?.spring.cancel()
+        super.draggingEnded(sender)
+    }
     override func menu(for event: NSEvent) -> NSMenu? {
         let row = row(at: convert(event.locationInWindow, from: nil))
         return browser?.menu(forIndex: browser?.sections.item(atRow: row))
@@ -574,6 +699,11 @@ private final class DetailsHeader: NSTableHeaderView {
 }
 
 private final class DetailsRow: NSTableRowView {
+    override var isSelected: Bool {
+        didSet {
+            for case let cell as DetailsCell in subviews { cell.check?.state = isSelected ? .on : .off }
+        }
+    }
     private var hovering = false { didSet { needsDisplay = true } }
     override var interiorBackgroundStyle: NSView.BackgroundStyle { .normal }
     override init(frame: NSRect) {
@@ -599,6 +729,7 @@ private final class DetailsRow: NSTableRowView {
 }
 
 private final class DetailsCell: NSTableCellView {
+    private(set) var check: SelectionCheck?
     private static let dates: DateFormatter = {
         let formatter = DateFormatter()
         formatter.dateStyle = .short
@@ -627,20 +758,32 @@ private final class DetailsCell: NSTableCellView {
 
     required init?(coder: NSCoder) { fatalError() }
 
-    static func value(for item: FileItem, column: String) -> String {
+    static func value(for item: FileItem, column: String, showExtensions: Bool) -> String {
         switch column {
         case "modified": return item.modified.map { dates.string(from: $0) } ?? ""
         case "kind": return item.kind
         case "size": return item.size.map { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) } ?? ""
         case "path": return item.url.deletingLastPathComponent().path
         case "extension": return item.isFolder ? "" : item.url.pathExtension
-        default: return item.name
+        default: return item.label(showExtensions: showExtensions)
         }
     }
 
-    func configure(item: FileItem, cut: Bool) {
-        let value = Self.value(for: item, column: identifier?.rawValue ?? "name")
+    func configure(item: FileItem, cut: Bool, browser: FileBrowser, selected: Bool) {
+        let value = Self.value(for: item, column: identifier?.rawValue ?? "name", showExtensions: browser.showExtensions)
         if identifier?.rawValue == "name" {
+            if browser.checkboxes {
+                if check == nil {
+                    let button = SelectionCheck()
+                    addSubview(button)
+                    check = button
+                }
+                check?.configure(item, browser: browser, selected: selected)
+            } else {
+                check?.removeFromSuperview()
+                check = nil
+            }
+            needsLayout = true
             imageView?.image = Icons.image(item.url, size: 20)
             imageView?.alphaValue = cut || item.isHidden ? 0.48 : 1
         }
@@ -650,8 +793,10 @@ private final class DetailsCell: NSTableCellView {
 
     override func layout() {
         super.layout()
-        imageView?.frame = NSRect(x: 14, y: bounds.midY-10, width: 20, height: 20)
-        let inset: CGFloat = imageView == nil ? 8 : 40
+        check?.frame = NSRect(x: 10, y: bounds.midY - 9, width: 18, height: 18)
+        let offset: CGFloat = check == nil ? 0 : 22
+        imageView?.frame = NSRect(x: 14 + offset, y: bounds.midY-10, width: 20, height: 20)
+        let inset: CGFloat = imageView == nil ? 8 : 40 + offset
         textField?.frame = NSRect(x: inset, y: bounds.midY-8, width: max(0, bounds.width-inset-10), height: 17)
     }
 }

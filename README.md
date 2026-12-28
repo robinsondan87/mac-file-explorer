@@ -4,7 +4,7 @@ A native macOS file manager for people who prefer the Windows 11 File Explorer l
 
 Built with Swift, AppKit, Spotlight and the system copy of libarchive. No extra packages to install. File Explorer runs alongside Finder and leaves the desktop, Dock, default folder handler and system file dialogs alone.
 
-**[Illustrated user guide](Documentation/Guide.md)** · [Build and install](#build-and-install) · [Keyboard shortcuts](#keyboard-shortcuts) · [1.4 smoke test](Documentation/Smoke-test.md)
+**[Illustrated user guide](Documentation/Guide.md)** · [Build and install](#build-and-install) · [Keyboard shortcuts](#keyboard-shortcuts) · [1.5 smoke test](Documentation/Smoke-1.5.md)
 
 In the installed app, choose **Help → File Explorer Guide** to browse or search the same guide offline.
 
@@ -15,7 +15,18 @@ In the installed app, choose **Help → File Explorer Guide** to browse or searc
 
 *The app in Details view with sample files. [Light mode](Documentation/details.png) · [Dark mode](Documentation/dark.png)*
 
-## What’s new in 1.4
+## What’s new in 1.5
+
+- Discover a server’s SMB shares, reconnect remembered open drives after sleep, and eject volumes. See [Network drives](Documentation/Guide.md#network-drives) for access prompts and testing limits.
+- Drop files on tabs or breadcrumbs, hover over folders and use Windows drag modifiers.
+- Browse multi-item [Properties](Documentation/Guide.md#properties) with recursive counts, metadata and permissions.
+- Use Ctrl+1–9, Ctrl-click and Ctrl-scroll. Open several selected files or folders together.
+- Reopen closed tabs, tear tabs into new windows and duplicate searches.
+- Queue copies and moves in [Transfer Manager](Documentation/Guide.md#queue-several-transfers), pause jobs and retry failed items.
+- Toggle checkboxes and extensions, collapse groups and fit columns in [View](Documentation/Guide.md#select-and-resize).
+- Save searches, choose their scope and filter by kind or Finder tag.
+
+## Added in 1.4
 
 | Feature | Where to find it |
 | --- | --- |
@@ -57,6 +68,8 @@ Native Liquid Glass requires macOS 26 or later and a build made with the macOS 2
 
 ## Build and install
 
+Download the universal disk image and its checksum from [GitHub Releases](https://github.com/robinsondan87/mac-file-explorer/releases). Read [the installation and upgrade guide](Documentation/Install.md) for signing information, or build locally.
+
 Requires macOS 14 or later and a Mac with Xcode and Swift 5.9 or newer. The script builds for the current Mac and signs the app locally.
 
 ```sh
@@ -89,7 +102,8 @@ Ctrl and Command both work for the common letter shortcuts below. On Mac keyboar
 | Search / cancel search | Ctrl+F, Ctrl+E or F3 / Esc |
 | Toggle dual panes / switch sides | Ctrl+Shift+S / Tab or F6 |
 | New tab / close tab | Ctrl+T / Ctrl+W |
-| Switch tabs | Ctrl+Tab / Ctrl+Shift+Tab |
+| Switch tabs | Ctrl+Tab / Ctrl+Shift+Tab / Ctrl+1–9 |
+| Reopen closed tab | Ctrl+Shift+T |
 | New window / open folder | Ctrl+N / Ctrl+O |
 | Create a folder | Ctrl+Shift+N |
 | Cut / copy / paste | Ctrl+X / Ctrl+C / Ctrl+V |

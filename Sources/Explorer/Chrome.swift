@@ -26,7 +26,16 @@ private final class TabButton: ToolButton, NSDraggingSource, ExplorerTabSource {
             return true
         }
         drag.setDraggingFrame(bounds, contents: picture)
-        beginDraggingSession(with: [drag], event: event, source: self)
+        let session = beginDraggingSession(with: [drag], event: event, source: self)
+        session.animatesToStartingPositionsOnCancelOrFail = false
+    }
+    func draggingSession(_ session: NSDraggingSession, endedAt point: NSPoint, operation: NSDragOperation) {
+        // A rejected drop on an existing window and Esc are both cancellations.
+        guard operation.isEmpty, NSEvent.pressedMouseButtons & 1 == 0,
+              NSApp.currentEvent?.type != .keyDown, let origin, let draggedTab,
+              !NSApp.windows.contains(where: { $0.isVisible && $0.windowController is ExplorerController &&
+                $0.frame.contains(point) }) else { return }
+        origin.detachTab(draggedTab, near: point)
     }
     func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation {
         context == .withinApplication ? .move : []
@@ -58,15 +67,52 @@ private final class TabButton: ToolButton, NSDraggingSource, ExplorerTabSource {
 
 final class TabStrip: Panel {
     private let marker = Panel()
+    private let spring = DragSpring()
+    private let files = DropPolicy()
+    private weak var fileTarget: ExplorerTab?
+    private func clearDrag() {
+        marker.removeFromSuperview()
+        fileTarget = nil
+        spring.cancel()
+    }
+    private func fileTab(_ sender: NSDraggingInfo) -> TabButton? {
+        let point = convert(sender.draggingLocation, from: nil)
+        return subviews.compactMap { $0 as? TabButton }.first { $0.frame.contains(point) }
+    }
+    private func fileDrag(_ sender: NSDraggingInfo) -> NSDragOperation {
+        guard let owner = window?.windowController as? ExplorerController, owner.canEnqueue,
+              let button = fileTab(sender), let tab = button.draggedTab,
+              tab.current.folder.isFileURL, !tab.current.searching else {
+            clearDrag()
+            return []
+        }
+        let url = tab.current.folder
+        let operation = files.validate(sender, to: url)
+        guard !operation.isEmpty else { clearDrag(); return [] }
+        if fileTarget !== tab { spring.cancel() }
+        fileTarget = tab
+        if marker.superview == nil { addSubview(marker) }
+        marker.fill = Palette.accent
+        marker.frame = NSRect(x: button.frame.minX + 4, y: button.frame.maxY - 3, width: button.frame.width - 8, height: 3)
+        if button.position != index {
+            spring.update(sender, to: url) { [weak self, weak tab] in
+                guard let self, let tab, fileTarget === tab, tab.current.folder == url, !tab.current.searching,
+                      let i = tabs.firstIndex(where: { $0 === tab }) else { return }
+                choose?(i)
+            }
+        } else { spring.cancel() }
+        return operation
+    }
     private var insertion = 0
     override init(frame: NSRect) {
         super.init(frame: frame)
-        registerForDraggedTypes([.explorerTab])
+        registerForDraggedTypes([.explorerTab, .fileURL])
         NotificationCenter.default.addObserver(self, selector: #selector(rebuild), name: Shortcuts.didChange, object: nil)
     }
     required init?(coder: NSCoder) { fatalError() }
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation { draggingUpdated(sender) }
     override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+        if !(sender.draggingSource is ExplorerTabSource) { return fileDrag(sender) }
         guard let drag = sender.draggingSource as? ExplorerTabSource, drag.origin?.busy == false,
               (window?.windowController as? ExplorerController)?.busy == false else { return [] }
         let x = convert(sender.draggingLocation, from: nil).x
@@ -79,10 +125,16 @@ final class TabStrip: Panel {
         marker.frame = NSRect(x: (next?.frame.minX ?? last.frame.maxX)-1, y: 7, width: 3, height: 32)
         return .move
     }
-    override func draggingExited(_ sender: NSDraggingInfo?) { marker.removeFromSuperview() }
-    override func draggingEnded(_ sender: NSDraggingInfo) { marker.removeFromSuperview() }
+    override func draggingExited(_ sender: NSDraggingInfo?) { clearDrag() }
+    override func draggingEnded(_ sender: NSDraggingInfo) { clearDrag() }
     override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
-        defer { marker.removeFromSuperview() }
+        defer { clearDrag() }
+        if let target = fileTarget, fileTab(sender)?.draggedTab === target,
+           let owner = window?.windowController as? ExplorerController,
+           owner.canEnqueue, target.current.folder.isFileURL, !target.current.searching {
+            let folder = target.current.folder
+            return files.accept(sender, to: folder) { urls, move in owner.transfer(urls, to: folder, move: move) }
+        }
         guard let drag = sender.draggingSource as? ExplorerTabSource,
               let source = drag.origin, let moving = drag.draggedTab,
               let owner = window?.windowController as? ExplorerController else { return false }
@@ -130,6 +182,15 @@ final class TabStrip: Panel {
                 ActionItem("Duplicate tab", icon: "plus.square.on.square") { [weak self] in self?.duplicate?(i) },
                 ActionItem("Close tab", icon: "xmark") { [weak self] in self?.close?(i) }
             ]))
+            if let owner = window?.windowController as? ExplorerController {
+                let tab = tabs[i]
+                button.menu?.insertItem(ActionItem("Move tab to new window", icon: "macwindow.badge.plus",
+                    enabled: !owner.busy && (owner.ui.split || tabs.count > 1)) { [weak owner] in
+                    owner?.detachTab(tab)
+                }, at: 1)
+                button.menu?.addItem(ActionItem("Reopen closed tab", icon: "arrow.uturn.backward",
+                    enabled: !owner.closedTabs.isEmpty) { [weak owner] in owner?.reopenClosedTab() })
+            }
             if let owner = window?.windowController as? ExplorerController, owner.ui.split {
                 let tab = tabs[i]
                 button.menu?.insertItem(ActionItem("Move tab to other pane", icon: "rectangle.split.2x1") { [weak owner] in
@@ -166,6 +227,31 @@ final class TabStrip: Panel {
             }
             addSubview(more)
         }
+    }
+}
+
+private final class Breadcrumb: ToolButton {
+    private let files = DropPolicy()
+    var targetFolder: URL? {
+        didSet {
+            if targetFolder?.isFileURL == true { registerForDraggedTypes([.fileURL]) }
+        }
+    }
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation { draggingUpdated(sender) }
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+        guard let folder = targetFolder, (window?.windowController as? ExplorerController)?.canEnqueue == true
+        else { active = false; return [] }
+        let result = files.validate(sender, to: folder)
+        active = !result.isEmpty
+        return result
+    }
+    override func draggingExited(_ sender: NSDraggingInfo?) { active = false }
+    override func draggingEnded(_ sender: NSDraggingInfo) { active = false }
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        defer { active = false }
+        guard let folder = targetFolder, let owner = window?.windowController as? ExplorerController,
+              owner.canEnqueue else { return false }
+        return files.accept(sender, to: folder) { urls, move in owner.transfer(urls, to: folder, move: move) }
     }
 }
 
@@ -247,7 +333,8 @@ final class AddressBar: Panel, NSTextFieldDelegate {
             }
             trail.addSubview(arrow)
             x += 18
-            let button = ToolButton(Locations.title(url), tip: Locations.displayPath(url)) { [weak self] in self?.onNavigate?(url) }
+            let button = Breadcrumb(Locations.title(url), tip: Locations.displayPath(url)) { [weak self] in self?.onNavigate?(url) }
+            button.targetFolder = url
             button.frame = NSRect(x: x, y: 4, width: width, height: 26)
             trail.addSubview(button)
             x += width

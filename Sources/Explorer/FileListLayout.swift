@@ -31,7 +31,8 @@ final class FileListLayout: NSCollectionViewFlowLayout {
         var x: CGFloat = 8
         for section in 0..<grid.numberOfSections {
             let count = grid.numberOfItems(inSection: section)
-            let columns = (count + rows - 1) / rows
+            // A collapsed section still needs room for its expand button.
+            let columns = max(header > 0 ? 1 : 0, (count + rows - 1) / rows)
             let sectionWidth = CGFloat(columns) * width
             groups.append(Section(x: x, width: sectionWidth, count: count))
             x += sectionWidth + 8

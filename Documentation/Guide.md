@@ -2,7 +2,7 @@
 
 ## Start here
 
-File Explorer 1.4 brings Windows-style file management to macOS. Run it alongside Finder. Your files stay in their existing folders, and changes you make here are visible in other apps.
+File Explorer 1.5 brings Windows-style file management to macOS. Run it alongside Finder. Your files stay in their existing folders, and changes you make here are visible in other apps.
 
 ![The Windows theme with the folder tree, address bar and Details columns](details.png)
 
@@ -28,9 +28,13 @@ Use the **…** button for more commands. Right-click a file for **Open with**, 
 
 Press **Ctrl+T** for a new tab or **Ctrl+N** for another window. Right-click a tab to duplicate or close it. Middle-click closes a tab. When there are too many tabs for the strip, open its down arrow to see all tabs on the active side.
 
+Press **Ctrl+1** through **Ctrl+9** to switch directly to a numbered tab in the active pane. **Ctrl+Shift+T** reopens the most recently closed tab in this window. Explorer remembers up to 25 closed tabs until you close the window. Duplicating a search preserves its query and view.
+
 ### Move a tab
 
 Drag a tab to a new position on the strip, to another Explorer window’s tab strip, or onto the other pane. You can also right-click it and choose **Move tab to other pane** when Split is on. Its navigation history travels with it. If the last tab leaves a pane, that pane shows Home.
+
+Drag a tab clear of the window to give it its own window, or right-click it and choose **Move tab to new window**. To move files instead, drag them onto a folder tab or an ancestor in the address bar. Hold them over an inactive tab or folder briefly to open it before dropping.
 
 ### Work across two folders
 
@@ -64,11 +68,23 @@ Explorer remembers the last 256 customised layouts on this Mac. Folder views and
 
 ![Liquid Glass Content view showing grouped names and additional metadata](glass-content.png)
 
+### Select and resize
+
+Open **View** on the command bar. **Item check boxes** lets you tick several items. Switch **File name extensions** off for shorter labels. Renaming always shows the actual extension. Click a group heading to collapse or expand it. Collapsing clears selection inside that group. The **Group by** submenu can expand or collapse all groups.
+
+![Item check boxes and a collapsed group in Details view](views15.png)
+
+With **Windows mouse controls** enabled, Ctrl-click adds or removes one item and Ctrl-scroll changes the view size. Use **Ctrl+Plus** in Details to fit columns. Turn Windows mouse controls off to restore the usual Mac Ctrl-click context menu. Command-click and right-click work in either mode.
+
+## Properties
+
+Select files or folders and press **Option+Return**. **General** totals the selection, including nested files. **Stop Counting** stops a long scan and leaves the partial count marked as incomplete. **Details** shows available metadata. **Permissions** reports ownership and access without changing them. **Copy Paths** puts the selected locations on the clipboard.
+
 ## Copy, move and undo
 
 Select a file. Hold **Command** while clicking to select separate items, or **Shift** to select a range. Press **Ctrl+C** to copy or **Ctrl+X** to cut. Open the destination and press **Ctrl+V**. Cut takes effect on paste within Explorer. Press **Esc** to cancel a pending cut.
 
-Dragging normally moves files on the same volume and copies them across volumes. Hold **Option** as you drop to copy. Check the destination before releasing the mouse.
+Dragging normally moves files on the same volume and copies them across volumes. Start dragging, then hold **Ctrl** to copy or **Shift** to move with Windows mouse controls enabled. **Option** also copies. Check the destination before releasing the mouse. If a slow drive rejects a drop, try copy and paste.
 
 ### Resolve duplicate names
 
@@ -84,6 +100,12 @@ Dragging normally moves files on the same volume and copies them across volumes.
 Longer transfers show progress, speed and estimated time left. Moves on one drive can use items per second because the filesystem can rename an item without copying its bytes. Use **Pause** and **Resume** while the job is running.
 
 **Cancel** stops further work. Completed items stay in place and can be undone. Start a new transfer for the remaining items. A move between volumes copies and checks the source before sending the original to Trash. If that final step fails, check both locations before retrying.
+
+### Queue several transfers
+
+Choose **File → Transfer Manager…** or use the three-dot menu. While a copy or move runs, you can keep browsing and add another one. Each window runs one transfer at a time. Pause a waiting job to let another one proceed. Pausing the active job holds the queue until you resume or cancel it.
+
+Close the panel to keep working. Open it again to see up to 30 completed jobs. Use **Details…** to inspect errors, correct the problem, then use **Retry Failed** for eligible failures. Skipped items are separate. Wait for or cancel pending work before quitting. Explorer never replays queued writes on launch.
 
 ### Undo safely
 
@@ -109,9 +131,14 @@ Existing names and swaps within the same batch can block the operation. Use a te
 
 ## Search by name, size or date
 
-Press **Ctrl+F**, type a query and press **Return**. Search includes subfolders. Home and This Mac search your user folder. **Esc** cancels or clears a search. Right-click a result and choose **Open file location** to see it in context.
+Press **Ctrl+F**, type a query and press **Return**. By default a folder search includes subfolders. Home starts in your user folder. This Mac uses local Spotlight indexes, supplemented by a search of your home folder outside Library and Trash. Unindexed folders outside your home and network drives are best searched directly. **Esc** cancels or clears a search. Right-click a result and choose **Open file location** to see it in context.
+
+Click the magnifying glass or choose **Edit → Search Options and Saved Searches…**. Pick **This Folder Only**, **Include Subfolders** or **This Mac**. After searching, choose **Save Search…** to save the query and location. Choose it from the same menu to run it again, or remove it from **Remove Saved Search**. Removing a saved search leaves the files alone.
 
 ### Try these queries
+
+- `kind:picture` searches images. Try `kind:document`, `kind:audio` or `kind:folder`.
+- `tag:"Project Blue"` looks for that Finder tag.
 
 - `invoice` looks for names and text indexed by Spotlight.
 - `name:invoice` checks filenames. `IMG_????.jpg` matches four characters after the underscore.
@@ -158,15 +185,19 @@ Choose **Network** in the sidebar or **File → Map Network Drive…**. Enter a 
 
 Use the server’s share name. Leave usernames, passwords and query strings out of the address. Select **Connect as guest** only if the server permits guest access. Otherwise macOS handles sign-in.
 
+### Browse a server
+
+Enter `smb://nas` or `\\nas` to list shared folders. Select **Connect as guest** only for shares that allow it. If the server requires credentials before listing its shares, enter a full share path and let macOS request sign-in.
+
 ### Remember or forget a drive
 
 Keep **Remember in the navigation pane** checked to save the address and guest choice. Click the saved entry to reconnect when needed. Explorer does not try every saved server when you launch it. Connected drives appear under **This Mac** as macOS volumes.
 
-Right-click the saved entry and choose **Forget network drive** to remove the shortcut. You can also select the entry in the Network dialog and click **Forget**. This leaves a mounted drive connected. Eject it in Finder when finished.
+Right-click the saved entry and choose **Forget network drive** to remove the shortcut. You can also select the entry in the Network dialog and click **Forget**. This leaves a mounted drive connected. Right-click its mounted volume and choose **Eject**, or choose **File → Eject Drive…**. Complete any transfers first. After wake, Explorer tries to reconnect remembered shares that were open in tabs before sleep without prompting for passwords.
 
 ### If a share is slow
 
-Use **Cancel** during connection. If the volume mounts but the listing waits, check for a macOS access prompt. Press **Esc** to stop waiting for the listing or go Back. Verify that the server is reachable, then use **Refresh**. Check **System Settings → Privacy & Security → Files & Folders** if macOS has denied access to network volumes.
+Use **Cancel** during connection. If the volume mounts but the listing waits, check for a macOS access prompt. Press **Esc** to stop waiting for the listing or go Back. Verify that the server is reachable, then use **Refresh**. A successful connection confirms the mount. Open a small file to verify read access. Check **System Settings → Privacy & Security → Files & Folders** if macOS has denied access to network volumes.
 
 ## Trash and recovery
 
@@ -226,14 +257,14 @@ Most common letter commands accept Command in place of Ctrl. On media keyboards 
 
 - **Ctrl+L**, **Option+D** or **F4** edits the path. **Tab** and **Shift+Tab** cycle path completions.
 - **Option+Left** and **Option+Right** go back and forward. **Option+Up** opens the parent. **F5** refreshes.
-- **Ctrl+T** opens a tab. **Ctrl+W** closes it. **Ctrl+Tab** and **Ctrl+Shift+Tab** switch tabs.
+- **Ctrl+T** opens a tab. **Ctrl+Shift+T** reopens one. **Ctrl+1–9** selects a tab. **Ctrl+W** closes it. **Ctrl+Tab** and **Ctrl+Shift+Tab** switch tabs.
 - **Ctrl+N** opens a window. **Ctrl+O** chooses a folder. **Ctrl+Shift+N** creates one.
 - **Ctrl+F**, **Ctrl+E** or **F3** searches. **Esc** clears a search.
 - **Ctrl+Shift+S** toggles Split. **Tab** or **F6** switches sides.
 - **Ctrl+A** selects all. **Ctrl+X**, **Ctrl+C** and **Ctrl+V** cut, copy and paste. **Ctrl+Shift+C** copies paths.
 - **F2** renames. **Ctrl+Shift+R** opens Batch Rename.
 - **Ctrl+Z** undoes. **Ctrl+Y** or **Command+Shift+Z** redoes.
-- **Return** opens a selection. **Space** or **Option+P** toggles Preview. **Option+Return** opens Properties.
+- **Return** opens selected files and gives each selected folder its own tab. **Space** or **Option+P** toggles Preview. **Option+Return** opens Properties.
 - **Ctrl+Shift+1** through **8** change the view. **Command+Shift+period** toggles hidden items.
 
 ## About your files
@@ -242,7 +273,7 @@ The app runs alongside Finder. It leaves the desktop, Dock, default folder handl
 
 ### Local preferences
 
-Explorer stores your theme, shortcut assignments, folder views, pins, saved network addresses, Trash recovery records and up to 15 recent paths in local macOS preferences. When workspace restore is enabled, these preferences also include open tabs, selected paths and searches.
+Explorer stores your theme, shortcut assignments, folder views, pins, saved searches, saved network addresses, Trash recovery records and up to 15 recent paths in local macOS preferences. When workspace restore is enabled, these preferences also include open tabs, selected paths and searches.
 
 Choose **Clear** beside Recent to clear that list. Right-click pinned folders or saved drives to remove their shortcuts. Switch off **Reopen Tabs and Panes on Launch** to clear the saved session.
 

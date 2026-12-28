@@ -64,10 +64,22 @@ enum Locations {
     }
 }
 
+enum SearchArea: String, Codable, CaseIterable {
+    case folder = "This Folder Only"
+    case recursive = "Include Subfolders"
+    case mac = "This Mac"
+}
+
 struct Visit: Equatable, Codable {
     let folder: URL
     var query = ""
     var selection: [URL] = []
+    // Older workspace snapshots don't specify a scope.
+    var area: SearchArea?
+    var searchArea: SearchArea {
+        if inArchive { return .recursive }
+        return area ?? (folder == Locations.computer ? .mac : .recursive)
+    }
     var inArchive: Bool { folder.scheme == "archive" }
     var scope: URL { folder.isFileURL || inArchive ? folder : Locations.user }
     var searching: Bool { !query.isEmpty }
@@ -94,7 +106,7 @@ final class ExplorerTab {
     }
 
     func go(_ visit: Visit) {
-        if current.folder != visit.folder || current.query != visit.query {
+        if current.folder != visit.folder || current.query != visit.query || current.searchArea != visit.searchArea {
             back.append(current)
             if back.count > 150 { back.removeFirst() }
             forward.removeAll()

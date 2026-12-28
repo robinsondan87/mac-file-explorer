@@ -11,16 +11,18 @@ enum IndexedSearch {
     }
 
     static func run(_ folder: URL, query: String, hidden: Bool, limit: Int,
+                    area: SearchArea = .recursive,
                     status: ((Stage) -> Void)? = nil, progress: @escaping ([FileItem]) -> Void,
                     cancelled: @escaping () -> Bool) throws -> [FileItem] {
         guard let filter = SearchFilter(query), limit > 0, !cancelled() else { return [] }
-        let physical = folder.resolvingSymlinksInPath()
-        var scope = SearchScope(root: physical, route: folder, hidden: hidden)
+        let fallback = area == .mac ? Locations.user : folder
+        let physical = fallback.resolvingSymlinksInPath()
+        var scope = SearchScope(root: physical, route: fallback, hidden: hidden, area: area)
         var indexed: [FileItem] = []
         var seen = Set<String>()
         var update = Date.distantPast
         status?(.spotlight)
-        spotlight(in: physical, predicate: filter.predicate,
+        spotlight(in: area == .mac ? nil : physical, predicate: filter.predicate,
                   stop: { cancelled() || indexed.count >= limit }) { metadata in
             guard let path = metadata.value(forAttribute: NSMetadataItemPathKey) as? String,
                   !seen.contains(path), let item = scope.item(at: path),
@@ -38,7 +40,11 @@ enum IndexedSearch {
 
         // Explicit content searches can check small local text files not in
         // Spotlight. A plain search never reads the contents of every file.
-        let more = try Files.search(folder, hidden: hidden, limit: limit - indexed.count,
+        // A machine-wide search uses Spotlight on local disks and supplements
+        // that index in the user's files. Never recursively walk / or a NAS.
+        guard !cancelled() else { return indexed }
+        let more = try Files.search(fallback, hidden: hidden, limit: limit - indexed.count,
+            recursive: area != .folder, excluding: scope.excludedFromWalk,
             matching: { url in
                 // Most directory entries won't match. Avoid constructing a
                 // full path until a name matches, and avoid reading a hit twice.
@@ -50,10 +56,11 @@ enum IndexedSearch {
         return indexed + more
     }
 
-    private static func spotlight(in folder: URL, predicate: NSPredicate,
+    private static func spotlight(in folder: URL?, predicate: NSPredicate,
                                   stop: () -> Bool, receive: (NSMetadataItem) -> Void) {
         let query = NSMetadataQuery()
-        query.searchScopes = [folder]
+        if let folder { query.searchScopes = [folder] }
+        else { query.searchScopes = [NSMetadataQueryLocalComputerScope] }
         query.predicate = predicate
         // BlockOperation workers do not service a run loop. Give Spotlight a
         // separate serial queue so it can keep gathering while we read pages.
@@ -166,19 +173,69 @@ struct SearchFilter {
 
 /// Spotlight can lag removals and report descendants of packages. Validate
 /// each hit, and present a symlinked search root using the path the user took.
-private struct SearchScope {
+struct SearchScope {
     let root: URL
     let route: URL
     let hidden: Bool
-    var ancestors: [String: Bool] = [:]
+    let area: SearchArea
+    let excludedFromWalk: Set<String>
+    private let volumes: Set<String>
+    private let remoteMounts: Set<String>
+    private var ancestors: [String: Bool] = [:]
+
+    init(root: URL, route: URL, hidden: Bool, area: SearchArea) {
+        self.root = root
+        self.route = route
+        self.hidden = hidden
+        self.area = area
+        if area == .mac {
+            volumes = Set(DriveList.snapshot().filter(\.local).map { $0.root.path })
+            var remote = Set<String>()
+            // Include manually mounted shares outside /Volumes in the exclusion
+            // list too. Reading the cached mount table avoids touching the NAS.
+            var buffer: UnsafeMutablePointer<statfs>?
+            let count = getmntinfo_r_np(&buffer, MNT_NOWAIT)
+            if let buffer {
+                defer { free(buffer) }
+                for index in 0..<Int(count) {
+                    var entry = buffer[index]
+                    if entry.f_flags & UInt32(MNT_LOCAL) == 0 {
+                        let mount = withUnsafeBytes(of: &entry.f_mntonname) {
+                            String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self)
+                        }
+                        remote.insert(mount)
+                    }
+                }
+            }
+            remoteMounts = remote
+            excludedFromWalk = remote.union(["Library", ".Trash"].map { root.appendingPathComponent($0, isDirectory: true).path })
+        } else {
+            remoteMounts = []
+            volumes = []
+            excludedFromWalk = []
+        }
+    }
 
     mutating func item(at path: String) -> FileItem? {
         let url = URL(fileURLWithPath: path, isDirectory: false)
         let components = url.pathComponents
-        let prefix = root.pathComponents
+        var base = root, display = route
+        if area == .mac {
+            guard !remoteMounts.contains(where: { path == $0 || path.hasPrefix($0 + "/") }) else { return nil }
+            if path.hasPrefix("/Volumes/") {
+                guard components.count >= 3, volumes.contains("/Volumes/" + components[2]) else { return nil }
+                base = URL(fileURLWithPath: "/Volumes/" + components[2], isDirectory: true)
+            } else {
+                guard !path.hasPrefix("/System/Volumes/"), !path.hasPrefix("/Network/") else { return nil }
+                base = Locations.root
+            }
+            display = base
+        }
+        let prefix = base.pathComponents
         guard components.count > prefix.count, components.starts(with: prefix) else { return nil }
         let relative = components.dropFirst(prefix.count)
-        var folder = root
+        guard area != .folder || relative.count == 1 else { return nil }
+        var folder = base
         for part in relative.dropLast() {
             guard part != ".", part != ".." else { return nil }
             folder.appendPathComponent(part, isDirectory: true)
@@ -189,7 +246,7 @@ private struct SearchScope {
             }
             guard ancestors[folder.path] == true else { return nil }
         }
-        let logical = route.appendingPathComponent(relative.joined(separator: "/"))
+        let logical = display.appendingPathComponent(relative.joined(separator: "/"))
         guard let item = try? Files.item(logical), hidden || !item.isHidden else { return nil }
         return item
     }

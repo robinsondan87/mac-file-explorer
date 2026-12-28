@@ -9,6 +9,8 @@ final class ExplorerWindow: NSWindow {
                 explorer.activate(other)
             }
         }
+        if event.type == .leftMouseDown, event.modifierFlags.contains(.control), attachedSheet == nil,
+           let explorer = windowController as? ExplorerController, explorer.browser.controlClick(event) { return }
         if event.type == .keyDown, attachedSheet == nil,
            let explorer = windowController as? ExplorerController, explorer.handleKey(event) { return }
         if event.type == .otherMouseDown, let explorer = windowController as? ExplorerController {
@@ -38,6 +40,8 @@ final class ExplorerController: NSWindowController, NSWindowDelegate, NSSearchFi
     var selected: [FileItem] { visit.overview ? [] : browser.selected }
     var writableLocation: Bool { visit.folder.isFileURL && !visit.searching && !busy && pane.loadError == nil && !(pane.loading && visit.folder.onExternalVolume) }
     var busy = false
+    lazy var transfers = TransferManager(owner: self)
+    var closedTabs: [ExplorerTab] = []
     var resolveTransferConflict: ((TransferConflict) -> TransferDecision)?
     var renameEditor: RenameEditor?
     var connection: NetworkConnection?
@@ -120,6 +124,7 @@ final class ExplorerController: NSWindowController, NSWindowDelegate, NSSearchFi
             let raw = text.trimmingCharacters(in: .whitespacesAndNewlines)
             if raw.hasPrefix("\\\\") || raw.hasPrefix("//") ||
                 ["https://", "http://", "smb://"].contains(where: { raw.lowercased().hasPrefix($0) }) {
+                if ShareDiscovery.server(raw) != nil { showNetwork(raw); return }
                 guard let share = NetworkShare(raw) else {
                     alert("Check the address", "Use a valid share path without a username or password.")
                     return
@@ -137,13 +142,10 @@ final class ExplorerController: NSWindowController, NSWindowDelegate, NSSearchFi
         ui.strip.choose = { [weak self] in self?.chooseTab($0) }
         ui.strip.close = { [weak self] in self?.closeTab($0) }
         ui.strip.add = { [weak self] in self?.newTab() }
-        ui.strip.duplicate = { [weak self] index in
-            guard let self else { return }
-            newTab(tabs[index].current.folder)
-        }
+        ui.strip.duplicate = { [weak self] in self?.duplicateTab($0) }
         sidebar.onNavigate = { [weak self] url in self?.openPlace(url, inNewTab: false) }
         sidebar.onNewTab = { [weak self] url in self?.openPlace(url, inNewTab: true) }
-        sidebar.canDrop = { [weak self] _ in self?.busy == false }
+        sidebar.canDrop = { [weak self] _ in self?.canEnqueue == true }
         sidebar.onDrop = { [weak self] urls, target, move in self?.transfer(urls, to: target, move: move) }
         sidebar.onPinsChanged = { [weak self] in self?.updateOverview() }
         sidebar.onVolumesChanged = { [weak self] in self?.updateOverview() }
@@ -155,6 +157,7 @@ final class ExplorerController: NSWindowController, NSWindowDelegate, NSSearchFi
         return true
     }
     func windowWillClose(_ notification: Notification) {
+        transfers.close()
         connection?.cancel()
         renameEditor?.cancel()
         ui.panes.forEach { $0.stop() }
@@ -243,6 +246,7 @@ final class ExplorerController: NSWindowController, NSWindowDelegate, NSSearchFi
     }
     func closeTab(_ i: Int) {
         guard tabs.indices.contains(i) else { return }
+        if tabs.count > 1 || ui.split { rememberClosedTab(tabs[i]) }
         if tabs.count == 1 && ui.split {
             let closing = pane
             activate(ui.other)
@@ -260,10 +264,7 @@ final class ExplorerController: NSWindowController, NSWindowDelegate, NSSearchFi
         nav.search.selectText(nil)
     }
     @objc func runSearch() {
-        let query = nav.search.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !query.isEmpty else { clearSearch(); return }
-        tab.go(Visit(folder: visit.folder, query: query))
-        render()
+        startSearch()
     }
     func clearSearch() {
         if visit.searching {
@@ -286,9 +287,7 @@ final class ExplorerController: NSWindowController, NSWindowDelegate, NSSearchFi
         nav.back.isEnabled = !tab.back.isEmpty
         nav.next.isEnabled = !tab.forward.isEmpty
         nav.up.isEnabled = visit.searching || Locations.parent(visit.folder) != nil
-        nav.search.placeholderAttributedString = NSAttributedString(string: "Search " + Locations.title(visit.scope),
-            attributes: [.foregroundColor: Palette.muted, .font: NSFont.systemFont(ofSize: 13)])
-        nav.search.toolTip = visit.inArchive ? "Search names inside this archive" : "Try ext:pdf size:>1MB, datemodified:this week or content:invoice."
+        updateSearchOptions()
         nav.search.stringValue = visit.query
         window?.title = visit.title + " – File Explorer"
         sidebar.select(visit.folder.archive?.source.deletingLastPathComponent() ?? visit.folder)
@@ -357,7 +356,7 @@ final class ExplorerController: NSWindowController, NSWindowDelegate, NSSearchFi
                     return .listing(try archive.items(hidden: hidden, query: target.query, limit: limit))
                 }
                 if target.searching {
-                    let results = try IndexedSearch.run(target.scope, query: target.query, hidden: hidden, limit: limit,
+                    let results = try IndexedSearch.run(target.scope, query: target.query, hidden: hidden, limit: limit, area: target.searchArea,
                         status: { stage in
                             DispatchQueue.main.async { [weak self, weak p] in
                                 guard let self, let p, p.generation == request else { return }
@@ -460,16 +459,16 @@ final class ExplorerController: NSWindowController, NSWindowDelegate, NSSearchFi
         tools.showsExtraction = selectedArchive != nil
         tools.extract.isEnabled = !busy && pane.loadError == nil
         if ui.split {
-            pane.header.show(pane, active: true, other: ui.other, busy: busy)
-            ui.other.header.show(ui.other, active: false, other: pane, busy: busy)
+            pane.header.show(pane, active: true, other: ui.other, busy: !canEnqueue || (busy && pane.visit.inArchive))
+            ui.other.header.show(ui.other, active: false, other: pane, busy: !canEnqueue || (busy && ui.other.visit.inArchive))
         }
         tools.new.isEnabled = writableLocation
-        tools.cut.isEnabled = canAct
-        tools.copy.isEnabled = canAct
+        tools.cut.isEnabled = !items.isEmpty && !visit.inArchive && canEnqueue
+        tools.copy.isEnabled = tools.cut.isEnabled
         tools.rename.isEnabled = canAct
         tools.trash.isEnabled = canAct
         tools.share.isEnabled = canAct
-        tools.paste.isEnabled = writableLocation && FileClipboard.canPaste
+        tools.paste.isEnabled = canPasteHere && FileClipboard.canPaste
         tools.sort.isEnabled = folder
         tools.preview.isEnabled = folder
         tools.preview.active = ui.inspecting

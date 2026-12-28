@@ -8,6 +8,9 @@ final class ExplorerApp: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         TrashStore.start()
+        let center = NSWorkspace.shared.notificationCenter
+        center.addObserver(self, selector: #selector(willSleep), name: NSWorkspace.willSleepNotification, object: nil)
+        center.addObserver(self, selector: #selector(didWake), name: NSWorkspace.didWakeNotification, object: nil)
         launcher.showExplorer = { [weak self] in self?.reveal() }
         launcher.setup()
         configureMenu()
@@ -37,7 +40,12 @@ final class ExplorerApp: NSObject, NSApplicationDelegate {
         SessionStore.save(ordered.map(SavedWindow.init))
         return .terminateNow
     }
+    @objc private func willSleep() {
+        WakeDrives.shared.prepare(windows.flatMap { $0.ui.panes.flatMap { $0.tabs.map { $0.current.folder } } })
+    }
+    @objc private func didWake() { WakeDrives.shared.wake() }
     func applicationWillTerminate(_ notification: Notification) {
+        WakeDrives.shared.cancel()
         windows.forEach { $0.connection?.cancel() }
         TrashStore.shared.flush()
         launcher.stop()
@@ -48,7 +56,7 @@ final class ExplorerApp: NSObject, NSApplicationDelegate {
             else { newWindow(url) }
         }
     }
-    func newWindow(_ url: URL = Locations.home, restoring saved: SavedWindow? = nil) {
+    @discardableResult func newWindow(_ url: URL = Locations.home, restoring saved: SavedWindow? = nil) -> ExplorerController {
         let controller = ExplorerController(folder: url)
         controller.didClose = { [weak self, weak controller] in self?.windows.removeAll { $0 === controller } }
         if let saved { saved.restore(controller) }
@@ -58,6 +66,7 @@ final class ExplorerApp: NSObject, NSApplicationDelegate {
         windows.append(controller)
         controller.showWindow(nil)
         controller.focus()
+        return controller
     }
 
     @objc private func toggleRestore(_ sender: NSMenuItem) {
@@ -105,12 +114,15 @@ final class ExplorerApp: NSObject, NSApplicationDelegate {
             ActionItem("New Tab", key: "t") { [weak self] in
                 if let current = self?.current { current.newTab() } else { self?.newWindow() }
             },
+            command("Reopen Closed Tab", "t", [.command, .shift]) { $0.reopenClosedTab() },
             command("Open Folder…", "o") { $0.openFolder() },
             command("New Folder…", "n", [.command, .shift]) { $0.editName() },
             command("New Text Document…") { $0.editName(nil, folder: false) },
             .separator(),
             command("Extract All…") { $0.chooseExtractionFolder(all: true) },
+            command("Transfer Manager…") { $0.transfers.show() },
             command("Map Network Drive…") { $0.showNetwork() },
+            command("Eject Drive…") { $0.chooseDriveToEject() },
             command("Compare Folders…") { $0.compareFolders() },
             command("Copy to Other Pane") { $0.sendAcross(move: false) },
             command("Move to Other Pane") { $0.sendAcross(move: true) },
@@ -132,7 +144,8 @@ final class ExplorerApp: NSObject, NSApplicationDelegate {
             command("Copy as Path", "c", [.shift,.command]) { $0.copyPath() },
             command("Select All", "a") { $0.editCommand("a") },
             .separator(),
-            command("Find", "f") { $0.find() }
+            command("Find", "f") { $0.find() },
+            command("Search Options and Saved Searches…") { $0.showSearchOptions() }
         ])
         _ = submenu("View", [
             ExplorerTheme.menuItem(), .separator(),
@@ -145,6 +158,7 @@ final class ExplorerApp: NSObject, NSApplicationDelegate {
             command("Switch Pane") { $0.activate($0.ui.other) },
             command("Toggle Preview Pane", "p", .option) { $0.togglePreview() },
             command("Show Hidden Items", ".", [.command,.shift]) { $0.toggleHidden() },
+            command("Folder View Options…") { $0.showFolderOptions() },
             command("Refresh", "r") { $0.refresh() }
         ])
         _ = submenu("Go", [

@@ -22,7 +22,7 @@ extension ExplorerController {
         }
         browser.onOpen = { [weak self, weak p] item in self?.activate(p); self?.open(item) }
         browser.canDrop = { [weak self, weak p] folder in
-            guard let self, !busy, let p, !p.visit.inArchive, p.loadError == nil else { return false }
+            guard let self, canEnqueue, let p, !p.visit.inArchive, p.loadError == nil else { return false }
             return folder?.isFileURL ?? (p.visit.folder.isFileURL && !p.visit.searching)
         }
         browser.onDrop = { [weak self, weak p] urls, folder, move in
@@ -84,12 +84,12 @@ extension ExplorerController {
     }
 
     func sendAcross(move: Bool) {
-        guard ui.split, !busy, !selected.isEmpty else { return }
+        guard ui.split, canEnqueue, !selected.isEmpty else { return }
         let destination = ui.other.visit
         guard destination.folder.isFileURL, !destination.searching, ui.other.loadError == nil,
               !(ui.other.loading && destination.folder.onExternalVolume) else { return }
         if visit.inArchive {
-            if !move { extractSelected(to: destination.folder) }
+            if !move && !busy { extractSelected(to: destination.folder) }
         } else {
             transfer(selected.map(\.url), to: destination.folder, move: move)
         }

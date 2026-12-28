@@ -347,6 +347,11 @@ final class Sidebar: NSView, NSOutlineViewDataSource, NSOutlineViewDelegate {
             ActionItem("Open", icon: "folder") { [weak self] in self?.onNavigate?(url) },
             ActionItem("Open in new tab", icon: "plus.square.on.square") { [weak self] in self?.onNewTab?(url) }
         ])
+        if let drive = DriveList.entry(for: url) {
+            menu.addItem(ActionItem("Eject “" + drive.root.lastPathComponent + "”", icon: "eject") { [weak self] in
+                (self?.window?.windowController as? ExplorerController)?.eject(drive)
+            })
+        }
         if let saved = NetworkShare.saved().first(where: { $0.url == url }) {
             menu.addItem(.separator())
             menu.addItem(ActionItem("Forget network drive", icon: "minus.circle") { saved.remember(false) })
@@ -368,21 +373,35 @@ final class Sidebar: NSView, NSOutlineViewDataSource, NSOutlineViewDelegate {
                      proposedItem item: Any?, proposedChildIndex index: Int) -> NSDragOperation {
         let row = tree.row(at: tree.convert(info.draggingLocation, from: nil))
         guard row >= 0, let node = tree.item(atRow: row) as? Place, let url = node.url,
-              url.isFileURL, onDrop != nil, canDrop?(url) != false else { return [] }
+              url.isFileURL, onDrop != nil, canDrop?(url) != false else { tree.spring.cancel(); return [] }
         let operation = drops.validate(info, to: url)
-        guard !operation.isEmpty else { return [] }
+        guard !operation.isEmpty else { tree.spring.cancel(); return [] }
+        tree.spring.update(info, to: url) { [weak self, weak node] in
+            guard let self, let node, tree.row(forItem: node) == row, canDrop?(url) != false else { return }
+            if !tree.isItemExpanded(node) { tree.expandItem(node) }
+        }
         tree.setDropItem(node, dropChildIndex: NSOutlineViewDropOnItemIndex)
         return operation
     }
 
     func outlineView(_ outlineView: NSOutlineView, acceptDrop info: NSDraggingInfo,
                      item: Any?, childIndex index: Int) -> Bool {
+        tree.spring.cancel()
         guard let url = (item as? Place)?.url, url.isFileURL, let onDrop, canDrop?(url) != false else { return false }
         return drops.accept(info, to: url) { urls, move in onDrop(urls, url, move) }
     }
 }
 
 private final class FolderOutline: NSOutlineView {
+    let spring = DragSpring()
+    override func draggingExited(_ sender: NSDraggingInfo?) {
+        spring.cancel()
+        super.draggingExited(sender)
+    }
+    override func draggingEnded(_ sender: NSDraggingInfo) {
+        spring.cancel()
+        super.draggingEnded(sender)
+    }
     var context: ((URL) -> NSMenu?)?
     var newTab: ((URL) -> Void)?
 
