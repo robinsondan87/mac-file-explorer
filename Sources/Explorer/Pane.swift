@@ -14,6 +14,7 @@ final class ExplorerPane: Panel {
     var visit: Visit { tab.current }
     var job: BlockOperation?
     var generation = UUID()
+    var openRequest: UUID?
     var loading = false
     var switching = false
     var hasRendered = false
@@ -100,7 +101,7 @@ final class PaneHeader: Panel {
         let selection = pane.browser.selected
         let canSend = !pane.visit.overview && !selection.isEmpty && !busy &&
             other.visit.folder.isFileURL && !other.visit.searching && other.loadError == nil &&
-            !(other.loading && other.visit.folder.onExternalVolume)
+            !(other.loading && other.visit.folder.mayBlockOnAccess)
         copyAcross.isEnabled = canSend
         moveAcross.isEnabled = canSend && !pane.visit.inArchive && selection.contains {
             $0.url.deletingLastPathComponent().path != other.visit.folder.path

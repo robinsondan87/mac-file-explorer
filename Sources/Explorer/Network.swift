@@ -221,6 +221,7 @@ extension ExplorerController {
     }
 
     func openPlace(_ url: URL, inNewTab: Bool) {
+        if url == Locations.gallery { showGallery(); sidebar.select(visit.folder); return }
         if url == Locations.trash { showTrash(); sidebar.select(visit.folder) }
         else if url == Locations.network { showNetwork(inNewTab: inNewTab) }
         else if let saved = NetworkShare.saved().first(where: { $0.url == url }) {

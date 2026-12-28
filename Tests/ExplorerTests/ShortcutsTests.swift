@@ -76,6 +76,22 @@ final class ShortcutsTests: XCTestCase {
         try settings.assign(.init("E", [.option, .command]), to: .compare)
     }
 
+    func testExistingBindingsTakePrecedenceOverNewShelfAndInspectorDefaults() throws {
+        let name = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let previous = ["Rename": [ShortcutBinding("B", .control)],
+                        "Compare Folders…": [ShortcutBinding("P", [.option, .shift])],
+                        "Refresh": [ShortcutBinding("F9")]]
+        defaults.set(try JSONEncoder().encode(previous), forKey: ShortcutSettings.preferenceKey)
+        let migrated = ShortcutSettings.read(defaults)
+        XCTAssertEqual(migrated.match(.init("B", .control), editing: false), .rename)
+        XCTAssertEqual(migrated.match(.init("B", .command), editing: false), .shelf)
+        XCTAssertEqual(migrated.match(.init("F9"), editing: false), .refresh)
+        XCTAssertEqual(migrated.match(.init("P", [.option, .shift]), editing: false), .compare)
+        XCTAssertTrue(migrated.bindings(.inspector).isEmpty)
+    }
+
     func testPreferencesRoundTripAndClearWithRestoreDefaults() throws {
         let name = UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
@@ -120,6 +136,12 @@ final class ShortcutsTests: XCTestCase {
 
     @MainActor func testMenuUpdatesPrimaryShortcutsWithoutInterferingWithTextCommands() {
         _ = NSApplication.shared
+        let workspace = ActionItem("Refresh") {}
+        let menu = NSMenu([workspace])
+        let spaces = Workspaces()
+        menu.delegate = spaces
+        withExtendedLifetime(spaces) { _ = Shortcuts.updateMenu(menu) }
+        XCTAssertTrue(workspace.keyEquivalent.isEmpty)
         let rename = ActionItem("Rename") {}
         let preview = ActionItem("Preview pane") {}
         let copy = ActionItem("Copy", key: "c") {}

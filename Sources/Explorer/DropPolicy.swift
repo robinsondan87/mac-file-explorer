@@ -63,7 +63,7 @@ final class DropPolicy {
     private var last: (Hover, DropProbe)?
 
     private func check(_ urls: [URL], to folder: URL, allowed: NSDragOperation, intent: Intent) -> DropProbe {
-        DropProbe(external: folder.onExternalVolume || urls.contains(where: \.onExternalVolume)) {
+        DropProbe(external: folder.mayBlockOnAccess || urls.contains(where: \.mayBlockOnAccess)) {
             Self.operation(urls, to: folder, allowed: allowed, copy: intent == .copy, move: intent == .move)
         }
     }

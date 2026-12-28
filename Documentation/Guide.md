@@ -2,7 +2,7 @@
 
 ## Start here
 
-File Explorer 1.5 brings Windows-style file management to macOS. Run it alongside Finder. Your files stay in their existing folders, and changes you make here are visible in other apps.
+File Explorer 1.6 brings Windows-style file management to macOS. Run it alongside Finder. Your files stay in their existing folders, and changes you make here are visible in other apps.
 
 ![The Windows theme with the folder tree, address bar and Details columns](details.png)
 
@@ -20,9 +20,29 @@ File Explorer 1.5 brings Windows-style file management to macOS. Run it alongsid
 
 ### Where things are
 
-**Home** shows Quick access, drives and recent items. Right-click a folder to pin or unpin it. **This Mac** shows drives and common folders. **Network** connects to a server. **Trash** opens a separate recovery window.
+**Home** shows Quick access, favourite files, frequent folders, drives and recent items. **Gallery** brings photos together by month. Right-click a folder to pin or unpin it. **This Mac** shows drives and common folders. **Network** connects to a server. **Trash** opens a separate recovery window.
 
 Use the **…** button for more commands. Right-click a file for **Open with**, **Copy as path**, compression and **Properties**. Press **Command+/** to open this guide. Use **Command+F** inside the guide to find a topic.
+
+## Home and Gallery
+
+### Put important files on Home
+
+Right-click a file and choose **Add to Favourites**. Pick **Home** in the sidebar to find it again. Right-click a favourite to remove its shortcut. To keep a whole folder handy, use **Pin to Quick access**.
+
+**Frequent folders** shows up to six unpinned folders you visited at least twice in your last 200 folder visits. **Clear** beside this heading resets the ranking. **Clear** beside Recent clears that list separately.
+
+Choose **File Explorer → Open New Windows In** to start at Home, This Mac, Documents, Downloads or a folder of your choice. A restored session takes priority when you launch. New tabs start at Home.
+
+### Browse photos by month
+
+Choose **Go → Gallery** or click **Gallery** in the sidebar. The first collection uses Pictures. Use **Folders → Add folders…** to include other locations. Remove a source from the same menu to stop showing it here. Photos stay in their original folders.
+
+![Gallery with a month timeline and sample photos](gallery16.png)
+
+Select a month on the timeline to jump through the collection. Double-click a photo or press **Return** to select it in the containing folder. Right-click to add a favourite. Press **F5** to rescan after you add pictures.
+
+Gallery uses the indexed capture date where available, then the file modification date. It scans up to 50,000 photos, skipping packages, hidden items, links and unmaterialised cloud folders. A cloud symbol marks a photo without a local thumbnail. Download it from its folder to see it here.
 
 ## Tabs and panes
 
@@ -45,6 +65,14 @@ Each side owns its tabs, search, view and selection. The tab strip shows the act
 ![Liquid Glass split view with a selected archive member and an open destination folder](glass-split.png)
 
 In a pane header, the **overlapping squares** copy selected items into the other folder. The **arrow** moves them. When the selection is inside an archive, the squares extract it. Check the destination path above the other pane first.
+
+## Named workspaces
+
+Open your project folders, organise tabs and split the window. Choose **Workspaces → Save Workspace…** and give it a name such as **Photo imports**. Check **Include all File Explorer windows** to save several windows together. Reusing a name asks before replacing the saved layout.
+
+Pick a name from **Workspaces** to reopen that layout in new windows. Explorer remembers tabs, searches, panes, the active side, window size and the Preview or Details pane. Have any external drives available first. Changed files, pending transfers, the shelf and undo history are outside the snapshot.
+
+Use **Workspaces → Delete Workspace** to remove a saved layout. This leaves your files, current windows and automatic quit session alone.
 
 ## Views and grouping
 
@@ -75,6 +103,24 @@ Open **View** on the command bar. **Item check boxes** lets you tick several ite
 ![Item check boxes and a collapsed group in Details view](views15.png)
 
 With **Windows mouse controls** enabled, Ctrl-click adds or removes one item and Ctrl-scroll changes the view size. Use **Ctrl+Plus** in Details to fit columns. Turn Windows mouse controls off to restore the usual Mac Ctrl-click context menu. Command-click and right-click work in either mode.
+
+## Details pane and Finder tags
+
+Select a file and press **Option+Shift+P**, or choose **View → Toggle Details Pane**. This side panel follows your selection. **Option+P** switches to Preview. The Details layout in the file list is still available with **Ctrl+Shift+6**.
+
+For a downloaded local file, the panel can show photo dimensions, EXIF camera settings, PDF page count or video duration. Available fields depend on the file. Selecting several files shows a summary. For folder totals and access rights, use **Properties**.
+
+Choose **Edit Tags & Comments…** in the pane or right-click a single item and select **Edit Finder Tags and Comments…**. Enter one Finder tag per line and an optional comment. Click **Save**. Links and online-only files cannot be edited. The filesystem must support this metadata. Search with a filter such as `tag:Project` after Spotlight updates.
+
+## Cloud files
+
+Browse iCloud Drive or open a OneDrive folder under `~/Library/CloudStorage`. Use **View → Columns** in the command bar to show Availability and Finder tags. A badge or status can show **Online only**, **Downloaded**, **Downloading**, **Uploading** or a sync problem, depending on what the provider reports. A cloud folder can contain a mixture of local and remote files.
+
+Right-click an online-only file and choose **Download for Offline Use**. This requests a local copy. To keep a file pinned, use **Manage Offline Availability in Finder** and look for your provider’s keep-downloaded option. **Remove iCloud Download…** is offered for eligible, fully uploaded files and asks for confirmation before freeing the local copy.
+
+If a folder appears blank while its provider is loading, check the sync app and press **F5**. Press **Esc** to stop waiting for a stalled listing. Explorer stops showing a pending folder read after 45 seconds. Explorer skips known online-only files when generating thumbnails, reading details and searching local contents. Opening or copying a file can still download it.
+
+For downloaded cloud and mounted files up to 64 MiB, Preview uses a private local copy. Changing the selection or closing the preview releases it. For larger files, open them directly when you are ready to read them.
 
 ## Properties
 
@@ -112,6 +158,16 @@ Close the panel to keep working. Open it again to see up to 30 completed jobs. U
 Use **Ctrl+Z** to undo and **Ctrl+Y** to redo. Each window remembers up to 50 operations across its tabs and panes. A new operation clears Redo. Closing the window or quitting ends that history.
 
 Explorer checks identities, original folders and occupied names before restoring items. Undoing a creation or copy sends its output to Trash. Keep Trash intact if you might need Redo. If an item has changed or its original location is occupied, inspect both locations and resolve the conflict before retrying.
+
+## Collect files on the shelf
+
+1. Select files or folders and press **Ctrl+Shift+B** or right-click **Add to Shelf**. A small floating window lists their names and original folders. You can also drag files onto the list.
+
+2. Visit another folder and add more items. **Ctrl+B** brings back the shelf. A folder already includes its contents. Use **Remove** to leave selected rows out of the batch, or **Clear** to empty the shelf. Both commands leave the originals alone.
+
+3. Click the destination pane or window. Check the **To** path and choose **Copy Here** or **Move Here…**. Both commands apply to the whole shelf. Move asks for confirmation. Right-clicking the destination background also offers these actions.
+
+4. Check **Transfer Manager** for conflicts and results. Copies stay on the shelf for reuse. Successfully moved items leave the list. A file replaced at the same path must be checked and added again. Quit clears the shelf.
 
 ## Rename files
 
@@ -197,7 +253,23 @@ Right-click the saved entry and choose **Forget network drive** to remove the sh
 
 ### If a share is slow
 
-Use **Cancel** during connection. If the volume mounts but the listing waits, check for a macOS access prompt. Press **Esc** to stop waiting for the listing or go Back. Verify that the server is reachable, then use **Refresh**. A successful connection confirms the mount. Open a small file to verify read access. Check **System Settings → Privacy & Security → Files & Folders** if macOS has denied access to network volumes.
+Use **Cancel** during connection. If the volume mounts but the listing waits, check for a macOS access prompt. Press **Esc** to stop waiting for the listing or go Back. Verify that the server is reachable, then use **Refresh**. A successful connection confirms the mount. Open a small file to verify read access. If macOS still cannot read the volume and your server also supports SFTP, you can use **File → SFTP Browser…** with its SSH address and server-side path. Check **System Settings → Privacy & Security → Files & Folders** if macOS has denied access to network volumes.
+
+## SFTP connections
+
+Choose **File → SFTP Browser…** or type an address such as `sftp://alex@files.example.org:22/Projects` in Explorer’s address bar. An existing SSH host alias works too. The SFTP window browses the server without mounting a drive.
+
+### Connect and save a profile
+
+File Explorer uses the Mac’s OpenSSH client. First verify the server fingerprint independently with the administrator and establish a trusted host entry using OpenSSH. Set up key access through your SSH configuration or agent. Explorer cannot accept passwords or approve a new or changed host key. Never put a password in the address.
+
+Choose **Connect**. Double-click a folder to enter it. **Save Profile…** remembers a name and address, including any username, port and path. **Forget** removes the saved profile. SSH keys stay with OpenSSH.
+
+### Transfer a file
+
+Select one regular file and choose **Download…**. Pick a local folder. An existing name is kept and the new copy gets a different name. Use **Upload…** to send one local file to the displayed remote folder. Review its remote name before confirming. Choose another name if the destination is occupied.
+
+Uploads require server support for hard links so that an existing file cannot be replaced. Folder transfers, symbolic links and some special characters are unsupported. Use **Cancel** in the SFTP window to stop a job. Refresh afterwards to check which files arrived. These operations are separate from Transfer Manager and its undo history.
 
 ## Trash and recovery
 
@@ -245,6 +317,20 @@ Native glass requires macOS 26 or later and a build made with its SDK or newer. 
 
 To open Explorer after quitting too, turn on **Keep Shortcut in Menu Bar After Quit**. A small companion takes over until you reopen Explorer, choose **Quit Shortcut Launcher** from its menu bar icon or log out. This option is off by default.
 
+## Mac integration
+
+### Services and Terminal
+
+Select files in a compatible Mac app and choose **Services → Reveal in File Explorer**. Items in the same folder are selected together. Different folders open in separate tabs. The service may take a little time to appear after installation. Select an item inside Explorer and open **File Explorer → Services** for other installed file services.
+
+Right-click a folder or an empty area in a folder and choose **Open in Terminal**. Explorer sends the folder directly to Terminal. The command works with spaces in the path.
+
+### Optional Show in Finder handling
+
+By default other apps keep using your existing file viewer. To receive compatible requests here, choose **File Explorer → Handle Show in Finder Requests…** and confirm. This changes the file viewer preference for your macOS account. Some apps must restart to pick up the change. Apps that call Finder directly still open Finder.
+
+Choose the same command again to restore your previous viewer. Do this before uninstalling. The desktop and system file dialogs stay with Finder and macOS.
+
 ## Keyboard shortcuts
 
 Choose **File Explorer → Keyboard Shortcuts…** or press **Command+,**. Select a command, choose a key and tick modifiers. Click **Save** to apply the changes. **Use Default** resets one command. **Restore Defaults** resets the full list after you save.
@@ -262,6 +348,7 @@ Most common letter commands accept Command in place of Ctrl. On media keyboards 
 - **Ctrl+F**, **Ctrl+E** or **F3** searches. **Esc** clears a search.
 - **Ctrl+Shift+S** toggles Split. **Tab** or **F6** switches sides.
 - **Ctrl+A** selects all. **Ctrl+X**, **Ctrl+C** and **Ctrl+V** cut, copy and paste. **Ctrl+Shift+C** copies paths.
+- **Ctrl+Shift+B** adds to the shelf. **Ctrl+B** shows it. **Option+Shift+P** toggles the Details pane.
 - **F2** renames. **Ctrl+Shift+R** opens Batch Rename.
 - **Ctrl+Z** undoes. **Ctrl+Y** or **Command+Shift+Z** redoes.
 - **Return** opens selected files and gives each selected folder its own tab. **Space** or **Option+P** toggles Preview. **Option+Return** opens Properties.
@@ -273,12 +360,12 @@ The app runs alongside Finder. It leaves the desktop, Dock, default folder handl
 
 ### Local preferences
 
-Explorer stores your theme, shortcut assignments, folder views, pins, saved searches, saved network addresses, Trash recovery records and up to 15 recent paths in local macOS preferences. When workspace restore is enabled, these preferences also include open tabs, selected paths and searches.
+Explorer stores your theme, shortcut assignments, folder views, pins, saved searches, saved network addresses, Trash recovery records and up to 15 recent paths in local macOS preferences. Named layouts, favourites, frequent folder history, Gallery sources, the startup location and saved SFTP profiles also stay on this Mac. When workspace restore is enabled, these preferences also include open tabs, selected paths and searches.
 
 Choose **Clear** beside Recent to clear that list. Right-click pinned folders or saved drives to remove their shortcuts. Switch off **Reopen Tabs and Panes on Launch** to clear the saved session.
 
 ### Permissions and cloud files
 
-macOS may ask for access to Documents, Desktop, Downloads, removable drives or network volumes. Choose the access you want to grant. Cloud storage availability depends on its provider. Opening or previewing a placeholder may download it.
+macOS may ask for access to Documents, Desktop, Downloads, removable drives or network volumes. Choose the access you want to grant. Cloud storage availability depends on its provider. Opening or transferring a placeholder may download it.
 
 If a change from another app has not appeared, use **Refresh**. If a transfer stops, read its message and check both folders before retrying. Keep macOS Trash intact until you are satisfied with the result.

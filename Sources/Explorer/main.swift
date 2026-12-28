@@ -3,6 +3,7 @@ import AppKit
 @MainActor
 final class ExplorerApp: NSObject, NSApplicationDelegate {
     let launcher = LauncherControl()
+    private let workspaces = Workspaces()
     private var windows: [ExplorerController] = []
     private var current: ExplorerController? { NSApp.mainWindow?.windowController as? ExplorerController ?? windows.last }
 
@@ -13,6 +14,7 @@ final class ExplorerApp: NSObject, NSApplicationDelegate {
         center.addObserver(self, selector: #selector(didWake), name: NSWorkspace.didWakeNotification, object: nil)
         launcher.showExplorer = { [weak self] in self?.reveal() }
         launcher.setup()
+        NSApp.servicesProvider = self
         configureMenu()
         if windows.isEmpty {
             for saved in SessionStore.read() { newWindow(restoring: saved) }
@@ -32,6 +34,7 @@ final class ExplorerApp: NSObject, NSApplicationDelegate {
         current?.window?.makeKeyAndOrderFront(nil)
     }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        if SFTPBrowser.isBusy { SFTPBrowser.showBusy(); return .terminateCancel }
         if let window = windows.first(where: { $0.busy }) {
             window.alert("File operation in progress", "Wait for the operation to finish before quitting File Explorer.")
             return .terminateCancel
@@ -51,13 +54,23 @@ final class ExplorerApp: NSObject, NSApplicationDelegate {
         launcher.stop()
     }
     func application(_ application: NSApplication, open urls: [URL]) {
-        for url in urls where url.isFileURL {
-            if let window = current { window.newTab(url); window.showWindow(nil) }
-            else { newWindow(url) }
-        }
+        receive(urls, revealFolders: FinderBridge.viewer.active)
     }
-    @discardableResult func newWindow(_ url: URL = Locations.home, restoring saved: SavedWindow? = nil) -> ExplorerController {
-        let controller = ExplorerController(folder: url)
+
+    func receive(_ urls: [URL], revealFolders: Bool) {
+        for group in RevealGroup.groups(for: urls, revealFolders: revealFolders) {
+            let controller: ExplorerController
+            if let existing = current { controller = existing; controller.newTab(group.folder) }
+            else { controller = newWindow(group.folder) }
+            // Listing is asynchronous. Set the selection before it returns.
+            controller.tab.current.selection = group.files
+            controller.showWindow(nil)
+            controller.focus()
+        }
+        NSApp.activate(ignoringOtherApps: true)
+    }
+    @discardableResult func newWindow(_ url: URL = HomeStore.startup(), restoring saved: SavedWindow? = nil) -> ExplorerController {
+        let controller = ExplorerController(folder: saved == nil ? url : Locations.home)
         controller.didClose = { [weak self, weak controller] in self?.windows.removeAll { $0 === controller } }
         if let saved { saved.restore(controller) }
         else if let previous = current?.window {
@@ -87,21 +100,29 @@ final class ExplorerApp: NSObject, NSApplicationDelegate {
         func command(_ title: String, _ key: String = "", _ flags: NSEvent.ModifierFlags = .command,
                      _ action: @escaping (ExplorerController) -> Void) -> NSMenuItem {
             ActionItem(title, key: key, modifiers: flags) { [weak self] in
-                guard !(NSApp.keyWindow is GuideWindow), let current = self?.current else { return }
+                guard let current = self?.current,
+                      NSApp.keyWindow == nil || NSApp.keyWindow === current.window else { return }
                 action(current)
             }
         }
         let restore = NSMenuItem(title: "Reopen Tabs and Panes on Launch", action: #selector(toggleRestore(_:)), keyEquivalent: "")
         restore.target = self
         restore.state = SessionStore.isEnabled() ? .on : .off
+        let services = NSMenuItem(title: "Services", action: nil, keyEquivalent: "")
+        services.submenu = NSMenu(title: "Services")
+        NSApp.servicesMenu = services.submenu
+        let viewer = NSMenuItem(title: "Handle Show in Finder Requests…", action: #selector(toggleViewer(_:)), keyEquivalent: "")
+        viewer.target = self
+        viewer.state = FinderBridge.viewer.active ? .on : .off
         _ = submenu("File Explorer", [
             ActionItem("About File Explorer") { NSApp.orderFrontStandardAboutPanel(nil) },
             .separator(),
             ActionItem("Keyboard Shortcuts…", key: ",") { [weak self] in
                 if let self { Shortcuts.edit(launcher: self.launcher) }
             },
-            restore
+            HomeStore.startupMenuItem(), restore, viewer
         ] + launcher.commands() + [
+            .separator(), services,
             .separator(),
             ActionItem("Hide File Explorer", key: "h") { NSApp.hide(nil) },
             ActionItem("Hide Others", key: "h", modifiers: [.command,.option]) { NSApp.hideOtherApplications(nil) },
@@ -122,10 +143,15 @@ final class ExplorerApp: NSObject, NSApplicationDelegate {
             command("Extract All…") { $0.chooseExtractionFolder(all: true) },
             command("Transfer Manager…") { $0.transfers.show() },
             command("Map Network Drive…") { $0.showNetwork() },
+            command("SFTP Browser…") { _ in SFTPBrowser.open() },
             command("Eject Drive…") { $0.chooseDriveToEject() },
             command("Compare Folders…") { $0.compareFolders() },
             command("Copy to Other Pane") { $0.sendAcross(move: false) },
             command("Move to Other Pane") { $0.sendAcross(move: true) },
+            command("Add to Shelf") { $0.stage() },
+            command("File Shelf…") { FileShelf.shared.show(in: $0) },
+            command("Open in Terminal") { $0.openTerminal() },
+            command("Edit Finder Tags and Comments…") { $0.editMetadata() },
             command("Rename") { $0.rename() },
             command("Batch Rename…", "r", [.command, .shift]) { $0.batchRename() },
             command("Properties", "i") { $0.properties() },
@@ -157,6 +183,7 @@ final class ExplorerApp: NSObject, NSApplicationDelegate {
             command("Toggle Dual Panes", "s", [.command, .shift]) { $0.toggleSplit() },
             command("Switch Pane") { $0.activate($0.ui.other) },
             command("Toggle Preview Pane", "p", .option) { $0.togglePreview() },
+            command("Toggle Details Pane", "p", [.option, .shift]) { $0.toggleDetails() },
             command("Show Hidden Items", ".", [.command,.shift]) { $0.toggleHidden() },
             command("Folder View Options…") { $0.showFolderOptions() },
             command("Refresh", "r") { $0.refresh() }
@@ -168,12 +195,24 @@ final class ExplorerApp: NSObject, NSApplicationDelegate {
             command("Address", "l") { $0.nav.address.edit() },
             .separator(),
             command("Home") { $0.navigate(Locations.home) },
+            command("Gallery") { $0.showGallery() },
             command("This Mac") { $0.navigate(Locations.computer) },
             command("Network…") { $0.showNetwork() },
             command("Trash") { $0.showTrash() },
             command("User Folder", "h", [.command, .shift]) { $0.navigate(Locations.user) },
             command("Downloads", "l", [.command, .option]) { $0.navigate(Locations.user.appendingPathComponent("Downloads", isDirectory: true)) }
         ])
+        let spaces = submenu("Workspaces", [])
+        spaces.delegate = workspaces
+        workspaces.snapshot = { [weak self] all in
+            guard let self, let active = current else { return [] }
+            let others = all ? windows.filter { $0 !== active } : []
+            return (others + [active]).map(SavedWindow.init)
+        }
+        workspaces.restore = { [weak self] list in
+            for saved in list { self?.newWindow(restoring: saved) }
+        }
+        workspaces.menuNeedsUpdate(spaces)
         NSApp.windowsMenu = submenu("Window", [
             command("Minimize", "m") { $0.window?.miniaturize(nil) },
             command("Zoom") { $0.window?.zoom(nil) },

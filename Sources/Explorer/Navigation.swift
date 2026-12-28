@@ -2,6 +2,7 @@ import Foundation
 
 enum Locations {
     static let home = URL(string: "explorer://home")!
+    static let gallery = URL(string: "explorer://gallery")!
     static let trash = URL(string: "explorer://trash")!
     static let network = URL(string: "explorer://network")!
     static let computer = URL(string: "explorer://computer")!
@@ -17,6 +18,7 @@ enum Locations {
 
     static func title(_ url: URL) -> String {
         if url == home { return "Home" }
+        if url == gallery { return "Gallery" }
         if url == computer { return "This Mac" }
         if url.path == "/" { return FileManager.default.displayName(atPath: "/") }
         if url.path == cloud?.path { return "iCloud Drive" }
@@ -57,6 +59,10 @@ enum Locations {
         let path = (raw as NSString).expandingTildeInPath
         let directory = base.isFileURL || base.scheme == "archive" ? base : user
         let absolute = path.hasPrefix("/") ? path : (directory.path as NSString).appendingPathComponent(path)
+        let candidate = URL(fileURLWithPath: absolute, isDirectory: absolute.hasSuffix("/")).standardizedFileURL
+        // URL(fileURLWithPath:) can stat the path to infer a directory.
+        // Resolve remote file types on the controller's worker instead.
+        if candidate.mayBlockOnAccess && Thread.isMainThread { return candidate }
         let result = URL(fileURLWithPath: absolute).standardizedFileURL
         if result.pathComponents.contains(where: { $0.contains(".") }),
            let virtual = ArchiveLocation.resolve(result.path) { return virtual }
@@ -134,7 +140,7 @@ final class FolderObserver {
     func watch(_ url: URL?, onChange: @escaping () -> Void) {
         stop()
         guard let url else { return }
-        if url.onExternalVolume {
+        if url.mayBlockOnAccess {
             // A disconnected NAS can block open(2) for minutes. Keep the
             // browser responsive and ignore a late watch after navigation.
             let token = UUID()

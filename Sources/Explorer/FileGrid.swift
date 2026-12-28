@@ -257,6 +257,12 @@ extension FileBrowser: NSCollectionViewDataSource, NSCollectionViewDelegateFlowL
 private final class FileTile: NSCollectionViewItem {
     static let id = NSUserInterfaceItemIdentifier("FileTile")
     private var thumbnail: QLThumbnailGenerator.Request?
+    private var externalThumbnail: BlockOperation?
+    private static let workers: OperationQueue = {
+        let queue = OperationQueue()
+        queue.maxConcurrentOperationCount = 3
+        return queue
+    }()
     override var isSelected: Bool { didSet { updateSelection() } }
     override var highlightState: NSCollectionViewItem.HighlightState { didSet { updateSelection() } }
 
@@ -275,12 +281,18 @@ private final class FileTile: NSCollectionViewItem {
 
     override func prepareForReuse() {
         super.prepareForReuse()
+        externalThumbnail?.cancel()
+        externalThumbnail = nil
         if let thumbnail { QLThumbnailGenerator.shared.cancel(thumbnail) }
         thumbnail = nil
     }
 
     func configure(_ item: FileItem, cut: Bool, mode: FileViewMode, preset: IconPreset, browser: FileBrowser) {
-        view.toolTip = Locations.displayPath(item.url)
+        externalThumbnail?.cancel()
+        externalThumbnail = nil
+        if let thumbnail { QLThumbnailGenerator.shared.cancel(thumbnail) }
+        thumbnail = nil
+        view.toolTip = item.displayTip
         let multiline = mode == .icons && preset != .small
         textField?.maximumNumberOfLines = multiline ? 2 : 1
         textField?.alignment = multiline ? .center : .left
@@ -289,11 +301,32 @@ private final class FileTile: NSCollectionViewItem {
         textField?.stringValue = item.label(showExtensions: browser.showExtensions)
         guard let background = view as? TileBackground else { return }
         let iconSize = background.configure(item, mode: mode, preset: preset, browser: browser)
-        imageView?.image = Icons.image(item.url, size: iconSize.height)
+        imageView?.image = item.displayIcon(size: iconSize.height)
         imageView?.alphaValue = cut || item.isHidden ? 0.48 : 1
         updateSelection()
         guard mode != .list, item.url.isFileURL, !item.isFolder, let type = UTType(filenameExtension: item.url.pathExtension),
               type.conforms(to: .image) || type.conforms(to: .pdf) || type.conforms(to: .movie) else { return }
+        if item.needsBackgroundPreview {
+            guard item.cloud?.canRead != false else { return }
+            let scale = NSScreen.main?.backingScaleFactor ?? 2
+            let operation = BlockOperation()
+            operation.addExecutionBlock { [weak self, weak operation] in
+                guard let operation, !operation.isCancelled, item.canReadForPreview, !operation.isCancelled else { return }
+                let request = QLThumbnailGenerator.Request(fileAt: item.url, size: iconSize, scale: scale,
+                                                          representationTypes: .thumbnail)
+                QLThumbnailGenerator.shared.generateBestRepresentation(for: request) { [weak self] result, _ in
+                    DispatchQueue.main.async { [weak self] in
+                        guard let self, self.externalThumbnail === operation else { return }
+                        self.externalThumbnail = nil
+                        if let result { self.imageView?.image = result.nsImage }
+                    }
+                }
+            }
+            externalThumbnail = operation
+            Self.workers.addOperation(operation)
+            return
+        }
+        guard item.canReadForPreview else { return }
         let request = QLThumbnailGenerator.Request(fileAt: item.url, size: iconSize,
                                                   scale: NSScreen.main?.backingScaleFactor ?? 2,
                                                   representationTypes: .thumbnail)
@@ -310,6 +343,7 @@ private final class FileTile: NSCollectionViewItem {
 
 private final class TileBackground: NSView {
     private(set) var check: SelectionCheck?
+    private var badge: NSImageView?
     let icon = NSImageView()
     let name = NSTextField(wrappingLabelWithString: "")
     private var mode = FileViewMode.icons
@@ -366,6 +400,17 @@ private final class TileBackground: NSView {
                 addSubview(location)
             }
         }
+        if let cloud = item.cloud {
+            let view = badge ?? NSImageView()
+            view.image = cloud.badge(size: 14)
+            view.toolTip = cloud.label
+            view.setAccessibilityLabel(cloud.label)
+            view.wantsLayer = true
+            view.layer?.cornerRadius = 8
+            view.layer?.backgroundColor = NSColor.controlBackgroundColor.cgColor
+            addSubview(view)
+            badge = view
+        } else { badge = nil }
         needsLayout = true
         needsDisplay = true
         return icon.frame.size
@@ -420,8 +465,16 @@ private final class TileBackground: NSView {
             }
         }
         if offset > 0 {
-            for field in subviews where field !== check && !field.isHidden {
+            for field in subviews where field !== check && field !== badge && !field.isHidden {
                 field.frame = field.frame.offsetBy(dx: offset, dy: 0)
+            }
+        }
+        if let badge {
+            if mode == .list {
+                name.frame.size.width = max(0, name.frame.width - 19)
+                badge.frame = NSRect(x: bounds.width - 20, y: bounds.midY - 8, width: 16, height: 16)
+            } else {
+                badge.frame = NSRect(x: icon.frame.maxX - 14, y: max(1, icon.frame.minY - 1), width: 16, height: 16)
             }
         }
     }

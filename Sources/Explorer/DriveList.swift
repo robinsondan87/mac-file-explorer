@@ -44,4 +44,7 @@ enum DriveList {
 
 extension URL {
     var onExternalVolume: Bool { isFileURL && path.hasPrefix("/Volumes/") }
+    // File Provider roots live in the user's home, but a stopped sync
+    // extension can block open(2) just like an unreachable network share.
+    var mayBlockOnAccess: Bool { onExternalVolume || CloudStatus.Provider.at(self) != nil }
 }

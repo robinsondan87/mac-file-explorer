@@ -10,6 +10,8 @@ struct FileItem: Hashable, Sendable {
     let modified: Date?
     let kind: String
     let isLink: Bool
+    var cloud: CloudStatus? = nil
+    var tags: [String] = []
 }
 
 enum Files {
@@ -30,21 +32,28 @@ enum Files {
             forKeys: [.isDirectoryKey, .isPackageKey]
         ) : values
         let folder = target?.isDirectory == true && target?.isPackage != true
+        let cloud = link ? nil : CloudStatus.read(url, folder: folder)
+        let tags: [String]
+        if link || url.onExternalVolume || cloud?.canRead == false { tags = [] }
+        else { tags = (try? url.resourceValues(forKeys: [.tagNamesKey]).tagNames) ?? [] }
         return FileItem(
             url: path, name: path.lastPathComponent,
             isFolder: folder, isHidden: values.isHidden == true,
             size: values.isDirectory == true || folder ? nil : values.fileSize.map(Int64.init),
             modified: values.contentModificationDate,
             kind: link ? "Symbolic link" : folder ? "File folder" : values.localizedTypeDescription ?? "File",
-            isLink: link
+            isLink: link, cloud: cloud, tags: tags
         )
     }
 
     static func list(_ folder: URL, hidden: Bool) throws -> [FileItem] {
         // Foundation won't enumerate a symlink as a directory. Read its target,
         // but keep the user's route for breadcrumbs, navigation and selection.
+        let root = folder.resolvingSymlinksInPath()
+        var fields = keys
+        if !root.onExternalVolume, CloudStatus.Provider.at(root) == nil { fields.insert(.tagNamesKey) }
         let children = try manager.contentsOfDirectory(
-            at: folder.resolvingSymlinksInPath(), includingPropertiesForKeys: Array(keys),
+            at: root, includingPropertiesForKeys: Array(fields),
             options: hidden ? [] : [.skipsHiddenFiles]
         )
         return children.compactMap { child in

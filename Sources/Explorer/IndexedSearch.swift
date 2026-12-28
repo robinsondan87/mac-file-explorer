@@ -165,7 +165,10 @@ struct SearchFilter {
         guard fd >= 0 else { return false }
         let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
         defer { try? handle.close() }
-        guard let data = try? handle.read(upToCount: maxBytes),
+        var current = stat()
+        guard fstat(fd, &current) == 0, current.st_ino == info.st_ino, current.st_dev == info.st_dev,
+              current.st_flags & UInt32(SF_DATALESS) == 0,
+              let data = try? handle.read(upToCount: maxBytes),
               let text = String(data: data, encoding: .utf8) else { return false }
         return text.range(of: term, options: [.caseInsensitive, .diacriticInsensitive]) != nil
     }

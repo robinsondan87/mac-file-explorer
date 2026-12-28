@@ -38,7 +38,7 @@ final class ExplorerController: NSWindowController, NSWindowDelegate, NSSearchFi
     var tab: ExplorerTab { tabs[index] }
     var visit: Visit { tab.current }
     var selected: [FileItem] { visit.overview ? [] : browser.selected }
-    var writableLocation: Bool { visit.folder.isFileURL && !visit.searching && !busy && pane.loadError == nil && !(pane.loading && visit.folder.onExternalVolume) }
+    var writableLocation: Bool { visit.folder.isFileURL && !visit.searching && !busy && pane.loadError == nil && !(pane.loading && visit.folder.mayBlockOnAccess) }
     var busy = false
     lazy var transfers = TransferManager(owner: self)
     var closedTabs: [ExplorerTab] = []
@@ -96,6 +96,7 @@ final class ExplorerController: NSWindowController, NSWindowDelegate, NSSearchFi
         ui.panes.forEach(setUpPane)
         ui.showSidebar = !UserDefaults.standard.bool(forKey: "hideSidebar")
         NotificationCenter.default.addObserver(self, selector: #selector(syncRecent), name: Self.recentChanged, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(syncRecent), name: HomeStore.changed, object: nil)
         setUpNavigation()
         setUpCommands()
         NotificationCenter.default.addObserver(self, selector: #selector(changeTheme), name: ExplorerTheme.didChange, object: nil)
@@ -122,6 +123,7 @@ final class ExplorerController: NSWindowController, NSWindowDelegate, NSSearchFi
             guard let self else { return }
             focus()
             let raw = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if raw.lowercased().hasPrefix("sftp://") { SFTPBrowser.open(raw); return }
             if raw.hasPrefix("\\\\") || raw.hasPrefix("//") ||
                 ["https://", "http://", "smb://"].contains(where: { raw.lowercased().hasPrefix($0) }) {
                 if ShareDiscovery.server(raw) != nil { showNetwork(raw); return }
@@ -151,12 +153,16 @@ final class ExplorerController: NSWindowController, NSWindowDelegate, NSSearchFi
         sidebar.onVolumesChanged = { [weak self] in self?.updateOverview() }
     }
 
-    func windowDidBecomeKey(_ notification: Notification) { updateClipboard() }
+    func windowDidBecomeKey(_ notification: Notification) {
+        FileShelf.shared.target(self)
+        updateClipboard()
+    }
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         if busy { alert("File operation in progress", "Please wait until the transfer finishes."); return false }
         return true
     }
     func windowWillClose(_ notification: Notification) {
+        FileShelf.shared.closed(self)
         transfers.close()
         connection?.cancel()
         renameEditor?.cancel()
@@ -173,18 +179,33 @@ final class ExplorerController: NSWindowController, NSWindowDelegate, NSSearchFi
 
     func openURL(_ url: URL) {
         guard url.isFileURL else { navigate(url); return }
-        if url.onExternalVolume {
+        if url.mayBlockOnAccess {
             let destination = pane
             let token = destination.generation
+            let request = UUID()
+            destination.openRequest = request
             DispatchQueue.global(qos: .userInitiated).async { [weak self, weak destination] in
-                let result = Result { try Files.item(url) }
+                let archive = ArchiveLocation.resolve(url.path)
+                let result = archive == nil ? Result { try Files.item(url) } : nil
                 DispatchQueue.main.async { [weak self, weak destination] in
-                    guard let self, let destination, destination === pane, destination.generation == token else { return }
+                    guard let self, let destination, destination === pane, destination.generation == token,
+                          destination.openRequest == request else { return }
+                    destination.openRequest = nil
+                    if let archive { navigate(archive); return }
+                    guard let result else { return }
                     switch result {
-                    case .success(let item): open(item)
+                    case .success(let item):
+                        if item.isFolder { navigate(URL(fileURLWithPath: url.path, isDirectory: true)) }
+                        else { open(item) }
                     case .failure(let error): alert("Couldn’t open “" + url.lastPathComponent + "”", error.localizedDescription)
                     }
                 }
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 30) { [weak self, weak destination] in
+                guard let self, let destination, destination === pane, destination.generation == token,
+                      destination.openRequest == request else { return }
+                destination.openRequest = nil
+                alert("This location didn’t respond", "Check the drive or sync app and try opening the path again.")
             }
             return
         }
@@ -195,7 +216,7 @@ final class ExplorerController: NSWindowController, NSWindowDelegate, NSSearchFi
     func open(_ item: FileItem) {
         if item.isFolder { navigate(item.url) }
         else if item.url.archive != nil {
-            if !ui.inspecting { togglePreview() }
+            if !ui.inspecting || ui.inspector.details { togglePreview() }
             else { updateUI() }
         }
         else if ArchiveReader.supports(item.url) {
@@ -210,7 +231,7 @@ final class ExplorerController: NSWindowController, NSWindowDelegate, NSSearchFi
         recent = [url] + recent.filter { $0.path != url.path }
     }
     func navigate(_ url: URL, selecting: [URL] = []) {
-        if url.isFileURL, url != visit.folder { remember(url) }
+        if url.isFileURL, url != visit.folder { remember(url); HomeStore.record(url) }
         tab.go(Visit(folder: url, selection: selecting))
         render()
     }
@@ -328,6 +349,7 @@ final class ExplorerController: NSWindowController, NSWindowDelegate, NSSearchFi
     }
 
     func load(_ p: ExplorerPane, preserving: Bool = false) {
+        p.openRequest = nil
         p.job?.cancel()
         p.generation = UUID()
         p.loadError = nil
@@ -388,14 +410,14 @@ final class ExplorerController: NSWindowController, NSWindowDelegate, NSSearchFi
                     switch try result.get() {
                     case .archiveFile(let url, let parent):
                         p.tab.current = Visit(folder: parent, selection: [url])
-                        if p === pane && !ui.inspecting { togglePreview() }
+                        if p === pane && (!ui.inspecting || ui.inspector.details) { togglePreview() }
                         render(p)
                         return
                     case .listing(let files):
                         p.browser.display(files, search: target.searching, selecting: p.visit.selection, preserveScroll: preserving || target.searching)
                         let empty = target.inArchive && target.query.lowercased().hasPrefix("content:")
                             ? "Search by name inside archives. Extract files to search their contents."
-                            : (target.searching ? "No items match your search." : "This folder is empty.")
+                            : (target.searching ? "No items match your search." : CloudStatus.emptyMessage(for: target.folder))
                         p.setMessage(files.isEmpty ? empty : nil)
                     }
                 } catch {
@@ -407,12 +429,16 @@ final class ExplorerController: NSWindowController, NSWindowDelegate, NSSearchFi
             }
         }
         p.job = operation
-        if target.folder.onExternalVolume {
+        if target.folder.mayBlockOnAccess {
             Self.volumeReaders.addOperation(operation)
             guard !target.searching else { return }
             DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak p] in
                 guard let p, p.generation == request, p.loading else { return }
-                p.setMessage("Waiting for the drive…\n\nCheck for a macOS access prompt. Press Esc to stop waiting.")
+                if let provider = CloudStatus.Provider.at(target.folder) {
+                    p.setMessage("Waiting for " + provider.rawValue + "…\n\nCheck the sync app. Press Esc to stop waiting.")
+                } else {
+                    p.setMessage("Waiting for the drive…\n\nCheck for a macOS access prompt. Press Esc to stop waiting.")
+                }
             }
             DispatchQueue.main.asyncAfter(deadline: .now() + 45) { [weak self, weak p] in
                 guard let p, p.generation == request else { return }
@@ -422,17 +448,20 @@ final class ExplorerController: NSWindowController, NSWindowDelegate, NSSearchFi
     }
 
     func stopWaiting(for p: ExplorerPane, timedOut: Bool) {
-        guard p.loading, p.visit.folder.onExternalVolume, !p.visit.searching else { return }
+        guard p.loading, p.visit.folder.mayBlockOnAccess, !p.visit.searching else { return }
         p.job?.cancel()
         p.job = nil
         p.generation = UUID()
         p.loading = false
-        let summary = timedOut ? "The drive didn’t respond in time." : "Stopped waiting for the drive."
+        let cloud = CloudStatus.Provider.at(p.visit.folder)
+        let name = cloud?.rawValue ?? "the drive"
+        let summary = timedOut ? (cloud?.rawValue ?? "The drive") + " didn’t respond in time." : "Stopped waiting for " + name + "."
         p.loadError = summary
         p.switching = true
         p.browser.display([], search: false, selecting: [])
         p.switching = false
-        p.setMessage(summary + "\n\nCheck the connection and macOS volume permissions, then press F5 or Refresh.")
+        let hint = cloud == nil ? "Check the connection and macOS volume permissions" : "Check your sync app and account"
+        p.setMessage(summary + "\n\n" + hint + ", then press F5 or Refresh.")
         updateUI()
     }
 
@@ -471,7 +500,8 @@ final class ExplorerController: NSWindowController, NSWindowDelegate, NSSearchFi
         tools.paste.isEnabled = canPasteHere && FileClipboard.canPaste
         tools.sort.isEnabled = folder
         tools.preview.isEnabled = folder
-        tools.preview.active = ui.inspecting
+        FileShelf.shared.update()
+        tools.preview.active = ui.inspecting && !ui.inspector.details
         ui.inspector.show(items)
         let bar = ui.status
         bar.list.isEnabled = folder

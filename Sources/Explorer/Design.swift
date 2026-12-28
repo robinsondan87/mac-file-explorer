@@ -62,11 +62,11 @@ enum Icons {
         if url.path == "/" || url.deletingLastPathComponent().path == "/Volumes" {
             return symbol("externaldrive.fill", color: .systemGray, size: size * 0.9)
         }
-        if url.onExternalVolume {
-            return url.hasDirectoryPath ? folder(size) : NSWorkspace.shared.icon(for: UTType(filenameExtension: url.pathExtension) ?? .data)
-        }
         if url.path == Locations.cloud?.path || url.deletingLastPathComponent().lastPathComponent == "CloudStorage" {
             return symbol("cloud.fill", color: .systemBlue, size: size * 0.86)
+        }
+        if url.mayBlockOnAccess {
+            return url.hasDirectoryPath ? folder(size) : NSWorkspace.shared.icon(for: UTType(filenameExtension: url.pathExtension) ?? .data)
         }
         if url.path == Locations.user.path { return folder(size, badge: ("person.fill", 0x2e8de1)) }
         if url.hasDirectoryPath || (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true {

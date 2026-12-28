@@ -13,6 +13,7 @@ enum ShortcutCommand: String, CaseIterable {
     case trash = "Move to Trash…", copyPath = "Copy as Path", compare = "Compare Folders…"
     case split = "Toggle Dual Panes", switchPane = "Switch Pane"
     case copyAcross = "Copy to Other Pane", moveAcross = "Move to Other Pane"
+    case inspector = "Toggle Details Pane", stage = "Add to Shelf", shelf = "File Shelf…"
     case preview = "Toggle Preview Pane", hidden = "Show Hidden Items"
     case icons = "Large Icons", list = "List", details = "Details", tiles = "Tiles", content = "Content"
 
@@ -44,6 +45,9 @@ enum ShortcutCommand: String, CaseIterable {
         case .copyPath: return both("C", shift: true)
         case .split: return both("S", shift: true)
         case .switchPane: return [.init("F6")]
+        case .inspector: return [.init("P", [.option, .shift])]
+        case .stage: return both("B", shift: true)
+        case .shelf: return both("B")
         case .preview: return [.init("P", .option)]
         case .hidden: return both(".", shift: true)
         case .icons: return [.init("1", .command)]
@@ -214,6 +218,13 @@ struct ShortcutSettings {
         guard let data = defaults.data(forKey: preferenceKey),
               let saved = try? JSONDecoder().decode([String: [ShortcutBinding]].self, from: data) else { return settings }
         settings.overrides = saved
+        // A shortcut assigned in an older version takes precedence over a
+        // newly introduced default. Keep the remaining alias when possible.
+        let used = Set(saved.values.flatMap { $0 })
+        for command in [ShortcutCommand.inspector, .stage, .shelf] where saved[command.rawValue] == nil {
+            let free = command.defaults.filter { !used.contains($0) }
+            if free.count != command.defaults.count { settings.overrides[command.rawValue] = free }
+        }
         do { try settings.rebuild(); return settings } catch { return Self() }
     }
     func save(_ defaults: UserDefaults = .standard) throws {
@@ -263,9 +274,12 @@ struct ShortcutSettings {
     }
 
     @discardableResult static func updateMenu(_ menu: NSMenu) -> NSMenu {
+        // User-supplied workspace names can coincide with command titles.
+        if menu.delegate is Workspaces { return menu }
         let aliases: [String: ShortcutCommand] = [
             "folder": .newFolder, "text document": .newDocument, "move to trash": .trash,
-            "dual panes": .split, "preview pane": .preview, "hidden items": .hidden, "copy folder path": .copyPath
+            "dual panes": .split, "preview pane": .preview, "details pane": .inspector,
+            "hidden items": .hidden, "copy folder path": .copyPath
         ]
         for item in menu.items {
             if let sub = item.submenu {

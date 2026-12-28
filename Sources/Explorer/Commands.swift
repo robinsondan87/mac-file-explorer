@@ -17,7 +17,7 @@ extension ExplorerController {
         tools.view.handler = { [weak self] in guard let self else { return }; viewMenu().below(tools.view) }
         tools.more.handler = { [weak self] in guard let self else { return }; moreMenu().below(tools.more) }
         tools.preview.handler = { [weak self] in self?.togglePreview() }
-        ui.inspector.close.handler = tools.preview.handler
+        ui.inspector.close.handler = { [weak self] in self?.hideInspector() }
         ui.status.list.handler = { [weak self] in self?.displayGrid(false) }
         ui.status.grid.handler = { [weak self] in self?.displayGrid(true) }
     }
@@ -26,10 +26,7 @@ extension ExplorerController {
         startRename()
     }
     func togglePreview() {
-        guard !visit.overview || ui.inspecting else { return }
-        ui.inspecting.toggle()
-        ui.layoutSubtreeIfNeeded()
-        updateUI()
+        toggleInspector(details: false)
     }
     func displayGrid(_ grid: Bool, size: Int? = nil) {
         displayMode(grid ? .icons : .details, size: size)
@@ -121,7 +118,8 @@ extension ExplorerController {
             },
             ActionItem("Dual panes", key: "s", modifiers: [.command, .shift], checked: ui.split) { self.toggleSplit() },
             ActionItem("Switch pane", enabled: ui.split) { self.activate(self.ui.other) },
-            ActionItem("Preview pane", key: "p", modifiers: .option, enabled: folder, checked: ui.inspecting) { self.togglePreview() }
+            ActionItem("Preview pane", key: "p", modifiers: .option, enabled: folder, checked: ui.inspecting && !ui.inspector.details) { self.togglePreview() },
+            ActionItem("Details pane", key: "p", modifiers: [.option, .shift], enabled: folder, checked: ui.inspecting && ui.inspector.details) { self.toggleDetails() }
         ])
     }
     func showFolderOptions() {
@@ -140,6 +138,9 @@ extension ExplorerController {
             ActionItem(history.undoTitle, icon: "arrow.uturn.backward", key: "z", enabled: history.canUndo && !busy) { self.undo() },
             ActionItem(history.redoTitle, icon: "arrow.uturn.forward", key: "z", modifiers: [.command, .shift], enabled: history.canRedo && !busy) { self.redo() },
             ActionItem("Transfer Manager…", icon: "arrow.up.arrow.down") { self.transfers.show() },
+            ActionItem("File Shelf…", icon: "tray.full") { FileShelf.shared.show(in: self) },
+            ActionItem("Add to Shelf", icon: "tray.and.arrow.down", enabled: !selected.isEmpty && !visit.inArchive) { self.stage() },
+            ActionItem("SFTP Browser…", icon: "server.rack") { SFTPBrowser.open() },
             ActionItem("Map network drive…", icon: "network") { self.showNetwork() },
             ActionItem("Compare folders…", icon: "rectangle.split.2x1", enabled: !busy) { self.compareFolders() },
             ActionItem("Batch rename…", icon: "character.cursor.ibeam", enabled: !busy && !visit.inArchive && !selected.isEmpty) { self.batchRename() },
@@ -147,8 +148,9 @@ extension ExplorerController {
             compressionMenuItem(enabled: writableLocation && !selected.isEmpty),
             ActionItem("Copy as path", icon: "link", enabled: !visit.overview && !visit.inArchive) { self.copyPath() },
             ActionItem("Properties", icon: "info.circle", key: "i", enabled: !selected.isEmpty && !visit.inArchive) { self.properties() },
+            ActionItem("Open in Terminal", icon: "terminal", enabled: terminalFolder != nil) { self.openTerminal() },
             ActionItem("Show in Finder", icon: "magnifyingglass", enabled: visit.folder.isFileURL) {
-                NSWorkspace.shared.activateFileViewerSelecting(self.selected.isEmpty ? [self.visit.folder] : self.selected.map(\.url))
+                FinderBridge.show(self.selected.isEmpty ? [self.visit.folder] : self.selected.map(\.url))
             }
         ])
     }
@@ -160,6 +162,11 @@ extension ExplorerController {
             let menu = newMenu()
             menu.addItem(.separator())
             menu.addItem(ActionItem("Paste", icon: "doc.on.clipboard", key: "v", enabled: canPasteHere && FileClipboard.canPaste) { self.paste() })
+            if !FileShelf.shared.entries.isEmpty {
+                menu.addItem(ActionItem("Copy shelf here", icon: "tray.and.arrow.up", enabled: canPasteHere) { FileShelf.shared.send(to: self, move: false) })
+                menu.addItem(ActionItem("Move shelf here…", enabled: canPasteHere) { FileShelf.shared.send(to: self, move: true) })
+            }
+            menu.addItem(ActionItem("Open in Terminal", icon: "terminal", enabled: terminalFolder != nil) { self.openTerminal() })
             menu.addItem(ActionItem("Refresh", icon: "arrow.clockwise", key: "r") { self.refresh() })
             menu.addItem(browser.groupMenuItem(enabled: true))
             menu.addItem(ActionItem("Copy folder path", icon: "link") { self.copyPath() })
@@ -171,7 +178,10 @@ extension ExplorerController {
         let one = items.count == 1
         let menu = NSMenu([ActionItem("Open", icon: "arrow.up.forward.square", enabled: !items.isEmpty) { self.openSelection() }])
         let url = items[0].url
+        if one && !items[0].isFolder && url.isFileURL { menu.addItem(HomeStore.favouriteItem(url)) }
+        menu.addItem(ActionItem("Add to Shelf", icon: "tray.and.arrow.down") { self.stage() })
         if one && items[0].isFolder {
+            menu.addItem(ActionItem("Open in Terminal", icon: "terminal") { self.openTerminal() })
             menu.addItem(ActionItem("Open in new tab", icon: "plus.square") { self.newTab(url) })
             menu.addItem(ActionItem("Open in other pane", icon: "rectangle.split.2x1") { self.openOpposite(url) })
             let pin = sidebar.isPinned(url)
@@ -220,6 +230,8 @@ extension ExplorerController {
         menu.addItem(ActionItem("Share", icon: "square.and.arrow.up") { self.share() })
         menu.addItem(ActionItem("Move to Trash", icon: "trash", enabled: !busy) { self.trashSelected() })
         menu.addItem(.separator())
+        menu.addItem(metadataMenuItem())
+        for entry in cloudMenuItems() { menu.addItem(entry) }
         menu.addItem(ActionItem("Properties", icon: "info.circle", key: "i", enabled: !items.isEmpty) { self.properties() })
         return menu
     }
@@ -264,6 +276,9 @@ extension ExplorerController {
             activate(ui.other)
         case .copyAcross: sendAcross(move: false)
         case .moveAcross: sendAcross(move: true)
+        case .inspector: toggleDetails()
+        case .shelf: FileShelf.shared.show(in: self)
+        case .stage: stage()
         case .preview: togglePreview()
         case .hidden: toggleHidden()
         case .icons: displayGrid(true, size: 74)
@@ -326,8 +341,9 @@ extension ExplorerController {
             openSelection()
         case 49: if visit.overview { return false }; togglePreview()
         case 53:
-            if visit.searching { clearSearch() }
-            else if visit.folder.onExternalVolume && pane.loading { stopWaiting(for: pane, timedOut: false) }
+            if pane.openRequest != nil { pane.openRequest = nil }
+            else if visit.searching { clearSearch() }
+            else if visit.folder.mayBlockOnAccess && pane.loading { stopWaiting(for: pane, timedOut: false) }
             else if !FileClipboard.cutURLs.isEmpty { FileClipboard.finishMove(FileClipboard.pasteboard.changeCount); updateClipboard() }
             else { browser.clearSelection() }
         default: return false

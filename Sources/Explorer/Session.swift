@@ -55,6 +55,7 @@ struct SavedWindow: Codable {
     let split: Bool
     let fraction: CGFloat
     let preview: Bool
+    let details: Bool?
     let sidebar: Bool
     let sidebarWidth: CGFloat
     let previewWidth: CGFloat
@@ -69,6 +70,7 @@ struct SavedWindow: Codable {
         fraction = ui.fraction
         sidebar = ui.showSidebar
         preview = ui.inspecting
+        details = ui.inspector.details
         sidebarWidth = ui.sidebarWidth
         previewWidth = ui.inspectorWidth
         frame = controller.window?.frameDescriptor
@@ -83,6 +85,7 @@ struct SavedWindow: Codable {
         ui.split = split && left != nil && right != nil
         ui.fraction = min(0.78, max(0.22, fraction))
         ui.showSidebar = sidebar
+        ui.inspector.details = details ?? false
         ui.inspecting = preview && !controller.visit.overview
         ui.sidebarWidth = max(164, min(440, sidebarWidth))
         ui.inspectorWidth = max(205, min(800, previewWidth))

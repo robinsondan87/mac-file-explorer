@@ -166,7 +166,7 @@ final class Sidebar: NSView, NSOutlineViewDataSource, NSOutlineViewDelegate {
             if let existing = roots.first(where: { $0.key == url.path && $0.pinned == pin }) { return existing }
             return Place(url, Locations.title(url), pinned: pin)
         }
-        var places = [Place(Locations.home, "Home")]
+        var places = [Place(Locations.home, "Home"), Place(Locations.gallery, "Gallery")]
         for url in clouds where !isPinned(url) { places.append(folder(url)) }
         if !pinned.isEmpty {
             places.append(Place())
@@ -338,6 +338,9 @@ final class Sidebar: NSView, NSOutlineViewDataSource, NSOutlineViewDelegate {
     }
 
     private func menu(for url: URL) -> NSMenu {
+        if url == Locations.gallery {
+            return NSMenu([ActionItem("Open Gallery", icon: "photo.on.rectangle") { [weak self] in self?.onNavigate?(url) }])
+        }
         if url == Locations.trash || url == Locations.network {
             return NSMenu([ActionItem(url == Locations.trash ? "Open Trash" : "Map Network Drive…") { [weak self] in
                 self?.onNavigate?(url)
@@ -435,7 +438,7 @@ private final class FolderOutline: NSOutlineView {
     }
 }
 
-private final class PlaceRow: NSTableRowView {
+final class PlaceRow: NSTableRowView {
     var divider = false
     private var hovered = false { didSet { needsDisplay = true } }
     override var interiorBackgroundStyle: NSView.BackgroundStyle { .normal }
@@ -497,7 +500,8 @@ private final class PlaceCell: NSTableCellView {
         label.font = .systemFont(ofSize: node.url == nil ? 12 : 13)
         pin.isHidden = !node.pinned
         toolTip = node.url?.isFileURL == true ? node.url?.path : nil
-        icon.image = node.url.map { Icons.image($0, size: 18) }
+        icon.image = node.url.map { $0 == Locations.gallery
+            ? Icons.symbol("photo.on.rectangle", color: .systemPink, size: 16) : Icons.image($0, size: 18) }
         needsLayout = true
     }
 

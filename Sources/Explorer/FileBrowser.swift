@@ -26,6 +26,7 @@ final class FileBrowser: NSView {
     private(set) var sections = FileSections()
     private(set) var grouping = FileGrouping.none
     private var search = false
+    private var hasCloudItems = false
     private weak var activeTab: ExplorerTab?
     private var preferenceKey: String?
     private(set) var loadingPreferences = false
@@ -36,7 +37,8 @@ final class FileBrowser: NSView {
     private static let definitions: [(id: String, title: String, width: CGFloat, minimum: CGFloat)] = [
         ("name", "Name", 300, 170), ("modified", "Date modified", 174, 122),
         ("kind", "Type", 145, 85), ("size", "Size", 94, 68),
-        ("path", "Folder path", 250, 110), ("extension", "File extension", 130, 114)
+        ("path", "Folder path", 250, 110), ("extension", "File extension", 130, 114),
+        ("cloud", "Availability", 133, 108), ("tags", "Finder tags", 155, 91)
     ]
 
     /// Called while switching folders or tabs. Loading preferences must never
@@ -219,6 +221,7 @@ final class FileBrowser: NSView {
             case "kind": automatic = width >= (search ? 860 : 635)
             case "size": automatic = width >= 235
             case "path": automatic = search
+            case "cloud": automatic = hasCloudItems && width >= (search ? 1050 : 820)
             default: automatic = false
             }
             let visible = columns.shown[id] ?? automatic
@@ -313,7 +316,7 @@ final class FileBrowser: NSView {
             column.title = title
             column.minWidth = minWidth
             column.width = width
-            column.isHidden = id == "path" || id == "extension"
+            column.isHidden = ["path", "extension", "cloud", "tags"].contains(id)
             column.sortDescriptorPrototype = NSSortDescriptor(key: id, ascending: true)
             table.addTableColumn(column)
         }
@@ -350,8 +353,10 @@ final class FileBrowser: NSView {
         let paths = Set(urls.map(\.path))
         let revealNewSelection = preserveScroll && !paths.isEmpty && !paths.isSubset(of: selected.map { $0.url.path })
         updating = true
-        if self.search != search {
+        let cloudItems = items.contains { $0.cloud != nil }
+        if self.search != search || hasCloudItems != cloudItems {
             self.search = search
+            hasCloudItems = cloudItems
             lastWidth = -1
             needsLayout = true
         }
@@ -483,7 +488,8 @@ final class FileBrowser: NSView {
         table.layoutSubtreeIfNeeded()
         let frame = table.frameOfCell(atColumn: column, row: row)
         let start: CGFloat = checkboxes ? 62 : 40
-        let label = NSRect(x: frame.minX + start, y: frame.midY - 9, width: max(30, frame.width - start - 10), height: 18)
+        let rightInset: CGFloat = items[index].cloud == nil ? 10 : 30
+        let label = NSRect(x: frame.minX + start, y: frame.midY - 9, width: max(30, frame.width - start - rightInset), height: 18)
         return table.convert(label, to: self)
     }
 
@@ -506,6 +512,8 @@ final class FileBrowser: NSView {
             if a.size != b.size { return ascending ? (a.size ?? -1) < (b.size ?? -1) : (a.size ?? -1) > (b.size ?? -1) }
             order = .orderedSame
         case "kind": order = a.kind.localizedStandardCompare(b.kind)
+        case "cloud": order = (a.cloud?.state.rawValue ?? "").localizedStandardCompare(b.cloud?.state.rawValue ?? "")
+        case "tags": order = a.tags.joined(separator: ", ").localizedStandardCompare(b.tags.joined(separator: ", "))
         case "extension": order = a.url.pathExtension.localizedStandardCompare(b.url.pathExtension)
         case "path": order = a.url.deletingLastPathComponent().path.localizedStandardCompare(b.url.deletingLastPathComponent().path)
         default: order = a.name.localizedStandardCompare(b.name)
@@ -579,7 +587,8 @@ extension FileBrowser: NSTableViewDataSource, NSTableViewDelegate {
         // Avoid unbounded layout work in folders with very large item counts.
         for file in items.prefix(2000) {
             let text = DetailsCell.value(for: file, column: id, showExtensions: showExtensions) as NSString
-            width = max(width, text.size(withAttributes: attributes).width + (id == "name" ? (checkboxes ? 80 : 58) : 24))
+            let iconPadding: CGFloat = (checkboxes ? 80 : 58) + (file.cloud == nil ? 0 : 20)
+            width = max(width, text.size(withAttributes: attributes).width + (id == "name" ? iconPadding : 24))
         }
         return max(column.minWidth, min(ceil(width), 900))
     }
@@ -729,6 +738,7 @@ private final class DetailsRow: NSTableRowView {
 }
 
 private final class DetailsCell: NSTableCellView {
+    private var badge: NSImageView?
     private(set) var check: SelectionCheck?
     private static let dates: DateFormatter = {
         let formatter = DateFormatter()
@@ -762,6 +772,8 @@ private final class DetailsCell: NSTableCellView {
         switch column {
         case "modified": return item.modified.map { dates.string(from: $0) } ?? ""
         case "kind": return item.kind
+        case "tags": return item.tags.joined(separator: ", ")
+        case "cloud": return item.cloud?.state.rawValue ?? ""
         case "size": return item.size.map { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) } ?? ""
         case "path": return item.url.deletingLastPathComponent().path
         case "extension": return item.isFolder ? "" : item.url.pathExtension
@@ -784,11 +796,20 @@ private final class DetailsCell: NSTableCellView {
                 check = nil
             }
             needsLayout = true
-            imageView?.image = Icons.image(item.url, size: 20)
+            badge?.removeFromSuperview()
+            if let cloud = item.cloud {
+                let view = badge ?? NSImageView()
+                view.image = cloud.badge(size: 13)
+                view.toolTip = cloud.label
+                view.setAccessibilityLabel(cloud.label)
+                addSubview(view)
+                badge = view
+            } else { badge = nil }
+            imageView?.image = item.displayIcon(size: 20)
             imageView?.alphaValue = cut || item.isHidden ? 0.48 : 1
         }
         textField?.stringValue = value
-        toolTip = identifier?.rawValue == "name" ? Locations.displayPath(item.url) : value
+        toolTip = identifier?.rawValue == "name" ? item.displayTip : value
     }
 
     override func layout() {
@@ -797,6 +818,7 @@ private final class DetailsCell: NSTableCellView {
         let offset: CGFloat = check == nil ? 0 : 22
         imageView?.frame = NSRect(x: 14 + offset, y: bounds.midY-10, width: 20, height: 20)
         let inset: CGFloat = imageView == nil ? 8 : 40 + offset
-        textField?.frame = NSRect(x: inset, y: bounds.midY-8, width: max(0, bounds.width-inset-10), height: 17)
+        badge?.frame = NSRect(x: bounds.width - 24, y: bounds.midY - 8, width: 16, height: 16)
+        textField?.frame = NSRect(x: inset, y: bounds.midY-8, width: max(0, bounds.width-inset-(badge == nil ? 10 : 30)), height: 17)
     }
 }

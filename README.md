@@ -4,7 +4,7 @@ A native macOS file manager for people who prefer the Windows 11 File Explorer l
 
 Built with Swift, AppKit, Spotlight and the system copy of libarchive. No extra packages to install. File Explorer runs alongside Finder and leaves the desktop, Dock, default folder handler and system file dialogs alone.
 
-**[Illustrated user guide](Documentation/Guide.md)** · [Build and install](#build-and-install) · [Keyboard shortcuts](#keyboard-shortcuts) · [1.5 smoke test](Documentation/Smoke-1.5.md)
+**[Illustrated user guide](Documentation/Guide.md)** · [Build and install](#build-and-install) · [Keyboard shortcuts](#keyboard-shortcuts) · [Download for Mac](https://github.com/robinsondan87/mac-file-explorer/releases/latest) · [1.6 smoke test](Documentation/Smoke-1.6.md)
 
 In the installed app, choose **Help → File Explorer Guide** to browse or search the same guide offline.
 
@@ -15,7 +15,24 @@ In the installed app, choose **Help → File Explorer Guide** to browse or searc
 
 *The app in Details view with sample files. [Light mode](Documentation/details.png) · [Dark mode](Documentation/dark.png)*
 
-## What’s new in 1.5
+## What’s new in 1.6
+
+| Feature | Try it |
+| --- | --- |
+| Cloud status | Check [iCloud and OneDrive availability](Documentation/Guide.md#cloud-files) and request a local copy. |
+| Details pane | Press **Option+Shift+P** for photo metadata, PDF pages, media duration, tags and comments. |
+| Named workspaces | [Save and reopen](Documentation/Guide.md#named-workspaces) a window or your entire set of tabs and panes. |
+| Gallery | Browse photos from several folders on a [month timeline](Documentation/Guide.md#home-and-gallery). |
+| Home | Star individual files, revisit frequent folders and choose your startup folder. |
+| File Shelf | Use **Ctrl+Shift+B** to [collect items](Documentation/Guide.md#collect-files-on-the-shelf) and **Ctrl+B** to bring the shelf back. |
+| SFTP | Use **File → SFTP Browser…** to [connect with OpenSSH](Documentation/Guide.md#sftp-connections) and transfer individual files. |
+| macOS integration | Use [Services and Terminal](Documentation/Guide.md#mac-integration), edit Finder tags or opt in to compatible Show in Finder requests. |
+
+![Gallery with a timeline and sample collection](Documentation/gallery16.png)
+
+## Added in 1.5
+
+[Read the 1.5 test report](Documentation/Smoke-1.5.md).
 
 - Discover a server’s SMB shares, reconnect remembered open drives after sleep, and eject volumes. See [Network drives](Documentation/Guide.md#network-drives) for access prompts and testing limits.
 - Drop files on tabs or breadcrumbs, hover over folders and use Windows drag modifiers.
@@ -114,6 +131,8 @@ Ctrl and Command both work for the common letter shortcuts below. On Mac keyboar
 | Move to Trash | Forward Delete, Fn+Delete or Command+Delete |
 | Go back | Backspace |
 | Undo / redo a file operation | Ctrl+Z / Ctrl+Y or Command+Shift+Z |
+| File Shelf / add to shelf | Ctrl+B / Ctrl+Shift+B |
+| Details pane | Option+Shift+P |
 | Preview pane / properties | Space or Option+P / Option+Return |
 | Extra large through small icons | Ctrl+Shift+1 through 4 |
 | List / Details / Tiles / Content | Ctrl+Shift+5 / 6 / 7 / 8 |
@@ -127,7 +146,7 @@ File operations apply to real files. Keep Both adds a number to the incoming nam
 
 Undo groups multiple selected items into one step. The app checks file identity and refuses to overwrite occupied paths. Before undoing a copy, creation or extraction, it checks the output for changes, including new files inside folders. Undo sends those outputs to Trash, so redo depends on them remaining there. A new operation clears redo history. Closing a window clears its history.
 
-Preferences on this Mac hold themes, shortcuts, folder views, pins, saved server addresses, recent Trash recovery records and up to 15 recent paths. Workspace restore also saves open tabs, selected paths and searches. Choose **Clear** beside Recent to clear that list. The app has no analytics. Connecting to a share uses macOS network services and sign-in. macOS may ask for access to protected locations. Cloud storage and network shares depend on the providers and volumes available on the Mac. Previewing a cloud file can cause its provider to download it.
+Preferences on this Mac hold themes, shortcuts, folder views, pins, saved server addresses, recent Trash recovery records and up to 15 recent paths. The app also stores saved layouts, favourite files, up to 200 folder visits, startup and Gallery folders and saved SFTP addresses. Workspace restore saves open tabs, selected paths and searches. Choose **Clear** beside Recent to clear that list. The app has no analytics. Connecting to a share uses macOS network services and sign-in. macOS may ask for access to protected locations. Cloud storage and network shares depend on the providers and volumes available on the Mac. Opening or copying a cloud file may download it. Optional Show in Finder handling changes the account’s file viewer preference. Turn this off before uninstalling.
 
 Network drives appear as macOS volumes. File Explorer does not replace Finder, assign Windows drive letters, install Windows shell extensions or run background folder sync. RAR is read-only. Some macOS permissions can limit the Trash listing or access to a share.
 

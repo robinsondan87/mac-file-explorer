@@ -97,15 +97,17 @@ struct SelectionProperties {
                 result.details.append(("Locked", (attrs[.immutable] as? Bool) == true ? "Yes" : "No"))
             }
             result.details.append(("Hidden", first.isHidden ? "Yes" : "No"))
+            if let cloud = first.cloud { result.general.append(("Availability", cloud.label)) }
             if first.isLink {
                 if let target = try? FileManager.default.destinationOfSymbolicLink(atPath: url.path) {
                     result.details.append(("Link target", target))
                 }
-            } else {
-                if let tags = try? url.resourceValues(forKeys: [.tagNamesKey]).tagNames, !tags.isEmpty {
-                    result.details.append(("Finder tags", tags.joined(separator: ", ")))
+            } else if first.cloud?.canRead != false {
+                if let info = try? FinderMetadata(url) {
+                    if !info.tags.isEmpty { result.details.append(("Finder tags", info.tags.joined(separator: ", "))) }
+                    if !info.comment.isEmpty { result.details.append(("Comment", info.comment)) }
                 }
-                if !url.onExternalVolume, let metadata = NSMetadataItem(url: url) {
+                if !url.onExternalVolume, first.canReadForPreview, let metadata = NSMetadataItem(url: url) {
                     for (name, key) in [("Content type", "ContentType"), ("Title", "Title"), ("Authors", "Authors"),
                                         ("Width (px)", "PixelWidth"), ("Height (px)", "PixelHeight"),
                                         ("Pages", "NumberOfPages"), ("Duration (s)", "DurationSeconds")] {

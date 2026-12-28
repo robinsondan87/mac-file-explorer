@@ -137,7 +137,7 @@ extension ExplorerController {
     var canEnqueue: Bool { !busy || transfers.hasPending }
     var canPasteHere: Bool {
         canEnqueue && visit.folder.isFileURL && !visit.searching && pane.loadError == nil &&
-            !(pane.loading && visit.folder.onExternalVolume)
+            !(pane.loading && visit.folder.mayBlockOnAccess)
     }
 
     func transfer(_ urls: [URL], to folder: URL, move: Bool, pasteboard: Int? = nil) {
@@ -251,6 +251,8 @@ extension ExplorerController {
             }
             return url
         }
+        HomeStore.relocate(using: relocated)
+        FileShelf.shared.didMove(relocated)
         let previous = recent
         let updated = previous.map(relocated)
         if previous != updated { recent = updated }

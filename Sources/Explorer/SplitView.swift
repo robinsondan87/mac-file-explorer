@@ -87,7 +87,7 @@ extension ExplorerController {
         guard ui.split, canEnqueue, !selected.isEmpty else { return }
         let destination = ui.other.visit
         guard destination.folder.isFileURL, !destination.searching, ui.other.loadError == nil,
-              !(ui.other.loading && destination.folder.onExternalVolume) else { return }
+              !(ui.other.loading && destination.folder.mayBlockOnAccess) else { return }
         if visit.inArchive {
             if !move && !busy { extractSelected(to: destination.folder) }
         } else {

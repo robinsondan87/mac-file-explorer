@@ -6,8 +6,22 @@ final class Inspector: Panel {
     private let image = NSImageView()
     private let name = label("", 14, .labelColor, .medium)
     private let properties = label("", 12, Palette.muted)
+    private let information = DetailsPane(frame: .zero)
+    var details = false {
+        didSet {
+            guard details != oldValue else { return }
+            invalidateMetadata()
+            title.stringValue = details ? "Details" : "Preview"
+            close.toolTip = details ? "Close details" : "Close preview"
+            close.setAccessibilityLabel(close.toolTip)
+        }
+    }
+    func invalidateMetadata() {
+        previewing = nil
+        information.clear()
+    }
     private var quickLook: QLPreviewView?
-    private var temporary: ArchivePreview?
+    private var temporary: PreviewFile?
     private var previewing: FileItem?
     private var generation = UUID()
     private var job: BlockOperation?
@@ -25,7 +39,8 @@ final class Inspector: Panel {
         properties.maximumNumberOfLines = 6
         properties.lineBreakMode = .byTruncatingTail
         properties.cell?.wraps = true
-        [image, name, title, close, properties].forEach(addSubview)
+        information.isHidden = true
+        [image, name, title, close, properties, information].forEach(addSubview)
     }
     required init?(coder: NSCoder) { fatalError() }
     override func layout() {
@@ -34,6 +49,7 @@ final class Inspector: Panel {
         let h = min(275, max(80, bounds.height - 220))
         title.frame = NSRect(x: 16, y: 15, width: w-62, height: 24)
         close.frame = NSRect(x: w-40, y: 10, width: 29, height: 29)
+        information.frame = NSRect(x: 0, y: 48, width: w, height: max(1, bounds.height-48))
         image.frame = NSRect(x: 12, y: 48, width: w-24, height: h)
         quickLook?.frame = image.frame
         name.frame = NSRect(x: 16, y: h+62, width: w-32, height: 22)
@@ -41,7 +57,7 @@ final class Inspector: Panel {
     }
     func applyTheme() {
         fill = ExplorerTheme.isGlass ? .controlBackgroundColor : Palette.sidebar
-        if let previewing, previewing.isFolder { image.image = Icons.image(previewing.url, size: 96) }
+        if let previewing, previewing.isFolder { image.image = previewing.displayIcon(size: 96) }
     }
 
     func show(_ items: [FileItem]) {
@@ -55,7 +71,11 @@ final class Inspector: Panel {
         quickLook?.removeFromSuperview()
         quickLook = nil
         temporary = nil
+        information.isHidden = !details
+        for view in [image, name, properties] { view.isHidden = details }
+        if !details || isHidden { information.clear() }
         guard !isHidden else { return }
+        if details { information.show(items); return }
         guard items.count == 1, let item = items.first else {
             image.image = Icons.symbol("doc.text.magnifyingglass", color: .tertiaryLabelColor, size: 64)
             name.stringValue = items.isEmpty ? "Select a file to preview" : "\(items.count) items selected"
@@ -70,23 +90,35 @@ final class Inspector: Panel {
         if let modified = item.modified { rows.append("Modified " + modified.formatted(date: .abbreviated, time: .shortened)) }
         rows.append(item.url.deletingLastPathComponent().path)
         properties.stringValue = rows.joined(separator: "\n\n")
-        image.image = Icons.image(item.url, size: 96)
+        image.image = item.displayIcon(size: 96)
+        if let cloud = item.cloud, !cloud.canRead {
+            properties.stringValue = cloud.label + "\n\nDownload this file to preview it."
+            return
+        }
         guard !item.isFolder, !item.isLink else { return }
-        if let archive = item.url.archive {
-            guard let size = item.size, size <= 64 * 1024 * 1024 else {
-                properties.stringValue = "Extract this file to preview it.\n\n" + properties.stringValue
+        let archive = item.url.archive
+        if archive != nil || item.needsBackgroundPreview {
+            guard let size = item.size, size <= LocalPreview.limit else {
+                let reason = archive == nil ? "Open the file to view it. Cloud and volume previews are limited to 64 MiB." : "Extract this file to preview it."
+                properties.stringValue = reason + "\n\n" + properties.stringValue
                 return
             }
             let token = generation
             let operation = BlockOperation()
             operation.addExecutionBlock { [weak self, weak operation] in
                 guard let operation, !operation.isCancelled else { return }
-                let file = try? ArchivePreview(archive)
+                let file: PreviewFile?
+                if let archive {
+                    file = CloudStatus.canPreview(archive.source) ? try? ArchivePreview(archive) : nil
+                } else {
+                    file = try? LocalPreview(item)
+                }
                 DispatchQueue.main.async { [weak self] in
                     guard let self, generation == token else { return }
                     job = nil
                     guard let file else {
-                        properties.stringValue = "Preview unavailable. Extract this file to open it."
+                        properties.stringValue = archive == nil ? "Preview unavailable. Refresh to check the file’s status."
+                            : "Preview unavailable. Extract this file to open it."
                         return
                     }
                     temporary = file
@@ -95,7 +127,8 @@ final class Inspector: Panel {
             }
             job = operation
             Self.workers.addOperation(operation)
-        } else { preview(item.url) }
+        } else if item.canReadForPreview { preview(item.url) }
+        else { properties.stringValue = "Preview unavailable. Refresh to check the file’s status." }
     }
 
     private func preview(_ url: URL) {

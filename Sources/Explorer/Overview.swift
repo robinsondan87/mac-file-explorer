@@ -1,4 +1,5 @@
 import AppKit
+import UniformTypeIdentifiers
 
 private final class LocationCard: ToolButton {
     var detail = ""
@@ -82,6 +83,17 @@ final class Overview: Panel {
             return button
         }
         sections.append((isHome ? "Quick access" : "Folders", paths))
+        if isHome {
+            sections.append(("Favourites", HomeStore.favourites().map { card($0, recent: true, favourite: true) }))
+            let frequent = HomeStore.frequent(excluding: pins)
+            if !frequent.isEmpty {
+                sections.append(("Frequent folders", frequent.map { folder in
+                    let button = card(folder)
+                    button.detail = Locations.title(folder.deletingLastPathComponent())
+                    return button
+                }))
+            }
+        }
         let volumes = Locations.volumes.map { disk -> LocationCard in
             let button = card(disk)
             button.title = Locations.title(disk) + "  (" + disk.path + ")"
@@ -111,18 +123,19 @@ final class Overview: Panel {
         }
         sections.append(("Devices and drives", volumes))
         if isHome {
-            sections.append(("Recent", recent.map { url in
-                let button = card(url, recent: true)
-                button.detail = (url.deletingLastPathComponent().path as NSString).abbreviatingWithTildeInPath
-                return button
-            }))
+            sections.append(("Recent", recent.map { card($0, recent: true) }))
         }
         arrange()
     }
-    private func card(_ url: URL, recent: Bool = false) -> LocationCard {
+    private func card(_ url: URL, recent: Bool = false, favourite: Bool = false) -> LocationCard {
         let button = LocationCard(Locations.title(url), tip: url.path) { [weak self] in self?.onOpen?(url) }
         button.recent = recent
-        button.image = Icons.image(url, size: recent ? 24 : 50)
+        if recent, !url.hasDirectoryPath, CloudStatus.Provider.at(url) != nil {
+            button.image = NSWorkspace.shared.icon(for: UTType(filenameExtension: url.pathExtension) ?? .data)
+        } else {
+            button.image = Icons.image(url, size: recent ? 24 : 50)
+        }
+        if recent { button.detail = (url.deletingLastPathComponent().path as NSString).abbreviatingWithTildeInPath }
         let options = NSMenu([ActionItem("Open", icon: "arrow.up.forward.square") { [weak self] in self?.onOpen?(url) }])
         if !recent || url.hasDirectoryPath {
             button.newTab = { [weak self] in self?.onNewTab?(url) }
@@ -131,8 +144,13 @@ final class Overview: Panel {
             options.addItem(ActionItem(pinned ? "Unpin from Quick access" : "Pin to Quick access", icon: pinned ? "pin.slash" : "pin") {
                 [weak self] in self?.onPin?(url)
             })
+        } else if url.isFileURL {
+            options.addItem(HomeStore.favouriteItem(url))
+            options.addItem(ActionItem("Open file location", icon: "folder") { [weak self] in
+                self?.onNewTab?(url.deletingLastPathComponent())
+            })
         }
-        if recent {
+        if recent && !favourite {
             options.addItem(ActionItem("Remove from Recent", icon: "xmark") { [weak self] in self?.onForget?(url) })
         }
         button.menu = options
@@ -161,23 +179,34 @@ final class Overview: Panel {
             section.image = Icons.symbol(open ? "chevron.down" : "chevron.right", color: Palette.muted, size: 11)
             place(section, 11, 25, 25)
             let heading = label(title, 14, .labelColor, .semibold)
-            let w = ceil(heading.intrinsicContentSize.width) + 9
+            let recent = title == "Recent" || title == "Favourites"
+            let frequent = title == "Frequent folders"
+            let clear = (title == "Recent" || frequent) && !cards.isEmpty
+            let w = min(ceil(heading.intrinsicContentSize.width) + 9, width - (clear ? 117 : 54))
+            heading.lineBreakMode = .byTruncatingTail
+            heading.toolTip = title
             place(heading, 41, w, 20, dy: 3)
-            let recent = title == "Recent"
-            let clear = recent && !cards.isEmpty
             place(Panel(Palette.line), w + 55, max(1, width - w - (clear ? 138 : 80)), 1, dy: 12)
             if clear {
-                let button = ToolButton("Clear", tip: "Clear recent items") { [weak self] in self?.onClear?() }
+                let button = ToolButton("Clear", tip: frequent ? "Clear frequent folders" : "Clear recent items") { [weak self] in
+                    if frequent { HomeStore.clearFrequency() } else { self?.onClear?() }
+                }
                 button.tint = Palette.accent
                 place(button, width-72, 52, 26)
             }
             y += 36
             guard open else { continue }
             if cards.isEmpty {
-                let hint = recent ? "Files and folders you open in File Explorer will appear here."
+                let hint = title == "Favourites" ? "Right-click a file and choose Add to Favourites."
+                    : recent ? "Files and folders you open in File Explorer will appear here."
                     : "Right-click a folder and choose Pin to Quick access."
-                place(label(hint, 13, Palette.muted), 41, width-56, 23, dy: 6)
-                y += 43
+                let text = label(hint, 13, Palette.muted)
+                text.maximumNumberOfLines = 4
+                text.lineBreakMode = .byWordWrapping
+                text.cell?.wraps = true
+                let height = max(23, ceil(text.cell?.cellSize(forBounds: NSRect(x: 0, y: 0, width: width-56, height: 90)).height ?? 23))
+                place(text, 41, width-56, height, dy: 6)
+                y += height + 16
             } else {
                 let drive = title == "Devices and drives"
                 let columns = recent ? 1 : max(1, Int((width-54)/(drive ? 295 : 230)))

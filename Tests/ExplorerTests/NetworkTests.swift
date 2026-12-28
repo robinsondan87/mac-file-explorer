@@ -48,6 +48,28 @@ final class NetworkTests: XCTestCase {
 }
 
 extension NetworkTests {
+    @MainActor func testStalledFileProviderCanBeStoppedWithoutTouchingCloudData() async throws {
+        _ = NSApplication.shared
+        let controller = ExplorerController()
+        defer { controller.window?.close() }
+        let folder = Locations.user.appendingPathComponent("Library/CloudStorage/OneDrive-Example/Offline", isDirectory: true)
+        XCTAssertTrue(folder.mayBlockOnAccess)
+        XCTAssertFalse(folder.onExternalVolume)
+        XCTAssertFalse(Locations.user.mayBlockOnAccess)
+        let pending = controller.pane
+        pending.tab.current = Visit(folder: folder)
+        pending.loading = true
+        let job = BlockOperation()
+        pending.job = job
+        XCTAssertFalse(controller.writableLocation)
+        XCTAssertFalse(controller.canPasteHere)
+        controller.stopWaiting(for: pending, timedOut: false)
+        XCTAssertTrue(job.isCancelled)
+        XCTAssertTrue(pending.loadError?.contains("OneDrive") == true)
+        controller.navigate(Locations.home)
+        XCTAssertNil(pending.loadError)
+    }
+
     @MainActor func testStopWaitingForDriveLeavesOtherPaneAvailable() {
         _ = NSApplication.shared
         let window = ExplorerController()
